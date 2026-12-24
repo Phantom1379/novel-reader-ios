@@ -21,7 +21,6 @@ targets:
         CFBundleDisplayName: Novel Reader
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-        # These novel sites are old-school Chinese hosts on mixed http/https; allow both.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         ITSAppUsesNonExemptEncryption: false

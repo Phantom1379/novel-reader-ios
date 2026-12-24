@@ -1,31 +1,48 @@
 import Foundation
 
 enum Translator {
-    static let systemPrompt = """
+    static let model = "gemini-3.1-flash-lite"
+    static let engine = "gemini-3.1-flash-lite"
+
+    static let chapterSystemPrompt = """
     You are a professional literary translator specializing in Chinese web novels.
     Translate the Chinese text into natural, fluent English prose.
-    Keep character and place names romanised consistently within the whole work (pinyin is fine).
-    Keep the tone of the original (wuxia/xianxia flavour terms may stay short in pinyin when natural).
+    Keep character and place names romanised consistently (pinyin is fine).
     Preserve the paragraph structure: one output paragraph per input paragraph, separated by a blank line.
     Output ONLY the translation, no notes, no preamble.
     """
 
-    static let engine = "gemini"
+    static let uiSystemPrompt = """
+    Translate each numbered Chinese line (novel titles, authors, categories, short blurbs) into concise, natural English.
+    Keep the exact same number of lines and keep the leading "N||| " prefix on each line.
+    Output ONLY the translated lines, no commentary.
+    """
 
-    // Translate a batch of paragraphs via the Gemini API (online); returns same count (best effort).
-    static func translate(paragraphs: [String], novel: Novel, key: String,
-                          progress: @escaping (Int, [String]) -> Void) async throws -> [String] {
-        guard !key.isEmpty else {
-            throw SourceError.badResponse("No Gemini API key. Add one in Settings.")
+    static func translate(
+        paragraphs: [String],
+        novel: Novel,
+        key: String,
+        progress: @escaping (Int, [String]) -> Void
+    ) async throws -> [String] {
+        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            throw SourceError.badResponse("No Gemini API key. Add one in Config.")
         }
         var out = Array(repeating: "", count: paragraphs.count)
-        // Batch ~5 paragraphs per request, sequential to be kind to the free tier.
         var i = 0
         while i < paragraphs.count {
+            try Task.checkCancellation()
             let end = min(i + 5, paragraphs.count)
             let chunk = Array(paragraphs[i..<end])
-            let done = try await gemini(chunk, key: key)
-            for (k, p) in done.enumerated() where i + k < paragraphs.count { out[i + k] = p }
+            let done = try await callGemini(
+                prompt: "Translate this Chinese novel excerpt to English.\n\n" + chunk.joined(separator: "\n\n"),
+                system: chapterSystemPrompt,
+                key: trimmedKey,
+                expectedCount: chunk.count
+            )
+            for (k, p) in done.enumerated() where i + k < paragraphs.count {
+                out[i + k] = p
+            }
             progress(min(end, paragraphs.count), out)
             i = end
         }
@@ -33,24 +50,65 @@ enum Translator {
         return out
     }
 
-    static func cleanOne(_ s: String) -> String {
-        s.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func translateBatch(strings: [String], key: String) async throws -> [String: String] {
+        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty, !strings.isEmpty else { return [:] }
+
+        let numbered = strings.enumerated().map { "\($0.offset)|||\($0.element)" }.joined(separator: "\n")
+        let raw = try await callGeminiRaw(
+            prompt: numbered,
+            system: uiSystemPrompt,
+            key: trimmedKey
+        )
+
+        var map: [String: String] = [:]
+        for line in raw.components(separatedBy: .newlines) {
+            let parts = line.components(separatedBy: "|||")
+            guard parts.count >= 2,
+                  let idx = Int(parts[0].trimmingCharacters(in: .whitespaces)),
+                  strings.indices.contains(idx) else { continue }
+            let val = parts.dropFirst().joined(separator: "|||").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !val.isEmpty { map[strings[idx]] = val }
+        }
+        return map
     }
 
-    // MARK: Gemini REST
-    private static func gemini(_ paras: [String], key: String) async throws -> [String] {
-        let text = paras.joined(separator: "\n\n")
-        let prompt = "Translate this Chinese novel excerpt to English.\n\n\(text)"
-        var req = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=\(key)")!)
+    private static func callGemini(
+        prompt: String,
+        system: String,
+        key: String,
+        expectedCount: Int
+    ) async throws -> [String] {
+        let joined = try await callGeminiRaw(prompt: prompt, system: system, key: key)
+        var pieces = joined.components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if pieces.count < expectedCount {
+            pieces = joined.split(separator: "\n")
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        while pieces.count < expectedCount { pieces.append("") }
+        return Array(pieces.prefix(expectedCount))
+    }
+
+    private static func callGeminiRaw(prompt: String, system: String, key: String) async throws -> String {
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else {
+            throw SourceError.badResponse("Invalid Gemini endpoint")
+        }
+        var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         req.timeoutInterval = 60
+
         let body: [String: Any] = [
-            "contents": [["parts": [["text": prompt]]]],
-            "systemInstruction": [["parts": [["text": systemPrompt]]]],
-            "generationConfig": ["temperature": 0.3, "maxOutputTokens": 8192]
+            "contents": [["role": "user", "parts": [["text": prompt]]]],
+            "systemInstruction": ["parts": [["text": system]]],
+            "generationConfig": ["temperature": 0.25, "maxOutputTokens": 8192]
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
         var lastError: Error = SourceError.badResponse("Gemini call failed")
         for attempt in 0..<3 {
             do {
@@ -67,20 +125,96 @@ enum Translator {
                 let candidates = obj?["candidates"] as? [[String: Any]] ?? []
                 let content = candidates.first?["content"] as? [String: Any]
                 let parts = content?["parts"] as? [[String: Any]] ?? []
-                let joined = parts.compactMap { $0["text"] as? String }.joined()
-                var pieces = joined.components(separatedBy: "\n\n").map { cleanOne($0) }.filter { !$0.isEmpty }
-                if pieces.count < paras.count {
-                    // model merged paragraphs; fall back to one per line
-                    pieces = joined.split(separator: "\n").map { cleanOne(String($0)) }.filter { !$0.isEmpty }
-                }
-                var out = pieces
-                while out.count < paras.count { out.append("") }
-                return Array(out.prefix(paras.count))
+                return parts.compactMap { $0["text"] as? String }.joined()
             } catch {
                 lastError = error
-                if attempt < 2 { try await Task.sleep(nanoseconds: UInt64(2_000_000_000 * (attempt + 1))) }
+                if attempt < 2 {
+                    try await Task.sleep(nanoseconds: UInt64(1_500_000_000 * (attempt + 1)))
+                }
             }
         }
         throw lastError
+    }
+}
+
+@MainActor
+final class UITranslator: ObservableObject {
+    @Published private(set) var map: [String: String] = [:]
+    @Published var isTranslating = false
+
+    private var pending: Set<String> = []
+    private var flushTask: Task<Void, Never>?
+
+    private static var cacheURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ui_translations.json")
+    }
+
+    init() { load() }
+
+    private func load() {
+        guard let data = try? Data(contentsOf: Self.cacheURL),
+              let saved = try? JSONDecoder().decode([String: String].self, from: data) else { return }
+        map = saved
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(map) {
+            try? data.write(to: Self.cacheURL)
+        }
+    }
+
+    func clearCache() {
+        map = [:]
+        pending = []
+        try? FileManager.default.removeItem(at: Self.cacheURL)
+    }
+
+    func display(_ raw: String, showOriginal: Bool) -> String {
+        if showOriginal { return raw }
+        return map[raw] ?? raw
+    }
+
+    func enqueue(_ items: [String], apiKey: String) {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+
+        var added = false
+        for s in items {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  containsCJK(trimmed),
+                  map[trimmed] == nil,
+                  !pending.contains(trimmed) else { continue }
+            pending.insert(trimmed)
+            added = true
+        }
+        guard added, flushTask == nil else { return }
+
+        flushTask = Task {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            await flush(apiKey: key)
+        }
+    }
+
+    private func flush(apiKey: String) async {
+        defer { flushTask = nil }
+        guard !pending.isEmpty else { return }
+        isTranslating = true
+
+        while !pending.isEmpty {
+            let batch = Array(pending.prefix(25))
+            pending.subtract(batch)
+            if let result = try? await Translator.translateBatch(strings: batch, key: apiKey),
+               !result.isEmpty {
+                for (k, v) in result { map[k] = v }
+                save()
+            }
+        }
+        isTranslating = false
+    }
+
+    private func containsCJK(_ s: String) -> Bool {
+        s.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value) }
     }
 }
