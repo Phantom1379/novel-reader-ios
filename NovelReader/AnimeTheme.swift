@@ -1,15 +1,14 @@
 import SwiftUI
 
 enum AnimeTheme {
-    // Core palette: midnight ink, slate-indigo surfaces, sakura & violet accents
-    static let canvasTop = Color(red: 0.055, green: 0.063, blue: 0.110)     // #0E101C
-    static let canvasBottom = Color(red: 0.090, green: 0.082, blue: 0.165)  // #17152A
-    static let surface = Color(red: 0.118, green: 0.133, blue: 0.212)       // #1E2236
+    static let canvasTop = Color(red: 0.055, green: 0.063, blue: 0.110)
+    static let canvasBottom = Color(red: 0.090, green: 0.082, blue: 0.165)
+    static let surface = Color(red: 0.118, green: 0.133, blue: 0.212)
     static let surfaceElevated = Color(red: 0.165, green: 0.180, blue: 0.285)
 
-    static let sakura = Color(red: 1.00, green: 0.42, blue: 0.62)           // #FF6B9E
-    static let violet = Color(red: 0.56, green: 0.38, blue: 0.98)           // #8F61FA
-    static let cyanGlow = Color(red: 0.36, green: 0.84, blue: 0.98)         // #5CD6FA
+    static let sakura = Color(red: 1.00, green: 0.42, blue: 0.62)
+    static let violet = Color(red: 0.56, green: 0.38, blue: 0.98)
+    static let cyanGlow = Color(red: 0.36, green: 0.84, blue: 0.98)
 
     static let accentGradient = LinearGradient(
         colors: [sakura, violet],
