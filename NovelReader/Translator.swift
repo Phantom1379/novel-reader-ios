@@ -13,9 +13,9 @@ enum Translator {
     static let engine = "gemini"
 
     // Translate a batch of paragraphs via the Gemini API (online); returns same count (best effort).
-    static func translate(paragraphs: [String], novel: Novel, settings: AppSettings,
+    static func translate(paragraphs: [String], novel: Novel, key: String,
                           progress: @escaping (Int, [String]) -> Void) async throws -> [String] {
-        guard !settings.geminiKey.isEmpty else {
+        guard !key.isEmpty else {
             throw SourceError.badResponse("No Gemini API key. Add one in Settings.")
         }
         var out = Array(repeating: "", count: paragraphs.count)
@@ -24,7 +24,7 @@ enum Translator {
         while i < paragraphs.count {
             let end = min(i + 5, paragraphs.count)
             let chunk = Array(paragraphs[i..<end])
-            let done = try await gemini(chunk, key: settings.geminiKey)
+            let done = try await gemini(chunk, key: key)
             for (k, p) in done.enumerated() where i + k < paragraphs.count { out[i + k] = p }
             progress(min(end, paragraphs.count), out)
             i = end

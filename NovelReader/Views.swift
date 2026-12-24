@@ -48,9 +48,10 @@ final class ReaderSession: ObservableObject {
                 translated = Array(repeating: "", count: total)
                 state = "Translating 0/\(total)"
                 transBusy = true
+                let chapters = detail.chapters
                 let novelID = novel
                 let res = try await Translator.translate(paragraphs: text?.paragraphs ?? [], novel: novelID,
-                                                         settings: settings) { [weak self] n, partial in
+                                                         key: settings.geminiKey) { [weak self] n, partial in
                     Task { @MainActor in
                         self?.done = n
                         self?.translated = partial
@@ -78,12 +79,18 @@ final class ReaderSession: ObservableObject {
     }
 }
 
+struct ReadingTarget: Identifiable {
+    let novel: Novel
+    let idx: Int
+    var id: String { novel.id + "#\(idx)" }
+}
+
 struct RootView: View {
     @Environment(\.horizontalSizeClass) var hSize
     @StateObject private var library = LibraryStore()
     @StateObject private var settings = AppSettings()
     @State private var section: Section = .browse
-    @State private var reading: (Novel, Int)?
+    @State private var reading: ReadingTarget?
 
     enum Section: Hashable { case library, browse, search, settings }
 
@@ -103,38 +110,32 @@ struct RootView: View {
                 }
             } else {
                 TabView(selection: $section) {
-                    LibraryView(library: library) { n, i in reading = (n, i) }
+                    LibraryView(library: library) { n, i in reading = ReadingTarget(novel: n, idx: i) }
                         .tabItem { Label("Library", systemImage: "books.vertical") }.tag(Section.library)
-                    BrowseView(library: library) { n, i in reading = (n, i) }
+                    BrowseView(library: library) { n, i in reading = ReadingTarget(novel: n, idx: i) }
                         .tabItem { Label("Browse", systemImage: "globe.asia.australia") }.tag(Section.browse)
-                    SearchView(library: library) { n, i in reading = (n, i) }
+                    SearchView(library: library) { n, i in reading = ReadingTarget(novel: n, idx: i) }
                         .tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(Section.search)
                     SettingsView(settings: settings)
                         .tabItem { Label("Settings", systemImage: "gearshape") }.tag(Section.settings)
                 }
             }
         }
-        .sheet(item: sheetBinding) { pair in
-            ReaderView(novel: pair.0, startIdx: pair.1, library: library, settings: settings,
-                       onClose: { sheetBinding = nil })
+        .sheet(item: $reading) { target in
+            ReaderView(novel: target.novel, startIdx: target.idx, library: library, settings: settings,
+                       onClose: { reading = nil })
         }
-    }
-
-    private var sheetBinding: Binding<(Novel, Int)?> {
-        Binding(get: { reading }, set: { reading = $0 })
     }
 
     @ViewBuilder private var detailView: some View {
         switch section {
-        case .library: LibraryView(library: library) { n, i in reading = (n, i) }
-        case .browse: BrowseView(library: library) { n, i in reading = (n, i) }
-        case .search: SearchView(library: library) { n, i in reading = (n, i) }
+        case .library: LibraryView(library: library) { n, i in reading = ReadingTarget(novel: n, idx: i) }
+        case .browse: BrowseView(library: library) { n, i in reading = ReadingTarget(novel: n, idx: i) }
+        case .search: SearchView(library: library) { n, i in reading = ReadingTarget(novel: n, idx: i) }
         case .settings: SettingsView(settings: settings)
         }
     }
 }
-
-extension (Novel, Int): Identifiable { public var id: String { self.0.id + "#\(self.1)" } }
 
 // MARK: - Library
 
@@ -163,7 +164,7 @@ struct LibraryView: View {
                     }
                 }
                 .onDelete { idx in
-                    if !idx.isEmpty { library.entries.remove(atOffsets: idx); library.save() }
+                    library.entries.remove(atOffsets: idx); library.save()
                 }
             }
             .navigationTitle("Library")
@@ -333,6 +334,7 @@ struct SearchView: View {
                 if loading { ProgressView().padding() }
                 List {
                     ForEach(results) { n in NovelRow(novel: n, library: library, onOpen: onOpen) }
+                    if !results.isEmpty && results.count % 1 == 0 { EmptyView() }
                 }
                 .listStyle(.plain)
                 if let error { Text(error).font(.caption).foregroundStyle(.secondary).padding(.horizontal) }
