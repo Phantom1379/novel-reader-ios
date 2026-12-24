@@ -192,6 +192,7 @@ struct LibraryView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var uiTranslator: UITranslator
     var onOpen: (Novel, Int) -> Void
+    @State private var showAddLink = false
 
     var body: some View {
         NavigationStack {
@@ -241,6 +242,24 @@ struct LibraryView: View {
             }
             .animeBackground()
             .navigationTitle("My Shelf")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        showAddLink = true
+                    } label: {
+                        Label("Add Link", systemImage: "link.badge.plus")
+                            .foregroundStyle(AnimeTheme.sakura)
+                    }
+                }
+            }
+            .sheet(isPresented: $showAddLink) {
+                AddNovelLinkSheet(
+                    library: library,
+                    settings: settings,
+                    uiTranslator: uiTranslator,
+                    onOpenAndTranslate: onOpen
+                )
+            }
             .onAppear {
                 let strings = library.entries.flatMap { [$0.novel.title, $0.novel.author, $0.lastChapterTitle] }
                 uiTranslator.enqueue(strings, apiKey: settings.geminiKey)
@@ -958,5 +977,90 @@ struct SettingsView: View {
             .animeBackground()
             .navigationTitle("Glossary & UI")
         }
+    }
+}
+
+
+struct AddNovelLinkSheet: View {
+    @ObservedObject var library: LibraryStore
+    @ObservedObject var settings: AppSettings
+    @ObservedObject var uiTranslator: UITranslator
+    var onOpenAndTranslate: (Novel, Int) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var urlText = ""
+    @State private var customTitle = ""
+    @State private var errorMsg: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Novel or Chapter Link") {
+                    TextField("https://www.88shuba.com/… or any web novel URL", text: $urlText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    TextField("Optional title (auto-detected if blank)", text: $customTitle)
+                }
+                Section {
+                    Text("Supported sources (88shuba, uukanshu, kanunu8) load full chapter lists automatically. Any other novel or chapter link opens directly in the reader and auto-translates with Gemini.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if let errorMsg {
+                    Section {
+                        Text(errorMsg)
+                            .font(.caption)
+                            .foregroundStyle(AnimeTheme.sakura)
+                    }
+                }
+                Section {
+                    Button {
+                        guard let novel = CustomNovelLink.makeNovel(from: urlText, title: customTitle) else {
+                            errorMsg = "Please enter a valid URL."
+                            return
+                        }
+                        if !library.isBookmarked(novel) {
+                            library.toggle(novel)
+                        }
+                        uiTranslator.enqueue([novel.title, novel.author], apiKey: settings.geminiKey)
+                        dismiss()
+                    } label: {
+                        Label("Add to Shelf", systemImage: "bookmark.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(AnimeTheme.violet)
+
+                    Button {
+                        guard let novel = CustomNovelLink.makeNovel(from: urlText, title: customTitle) else {
+                            errorMsg = "Please enter a valid URL."
+                            return
+                        }
+                        if !library.isBookmarked(novel) {
+                            library.toggle(novel)
+                        }
+                        uiTranslator.enqueue([novel.title, novel.author], apiKey: settings.geminiKey)
+                        dismiss()
+                        onOpenAndTranslate(novel, 0)
+                    } label: {
+                        Label("Add & Translate Now", systemImage: "sparkles")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AnimeTheme.sakura)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .animeBackground()
+            .navigationTitle("Add Novel Link")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }
