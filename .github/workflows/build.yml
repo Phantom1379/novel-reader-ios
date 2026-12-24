@@ -3,7 +3,7 @@ name: Build IPA
 # Translation runs online via the Gemini API, so there is no third-party
 # native code to compile: just xcodegen + xcodebuild, a few minutes.
 # IPA attached to the run's artifacts and Releases.
-# 2026-12-24: re-run attempt after runner-pool cancellations of build 15.
+# 2026-12-24: re-run attempt after runner-pool cancellations (builds 15 and 16).
 
 on:
   push:
