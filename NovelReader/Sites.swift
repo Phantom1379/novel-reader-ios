@@ -80,7 +80,7 @@ final class Source88Shuba: NovelSource {
                 seen.insert(full)
                 chapters.append(ChapterInfo(idx: 0, title: cleanTitle, url: full))
             }
-            for p in Fetcher.matches(page, "href=[\"']/index/\(slug)/(\\d+)/[\"']").map({ $0.0 }) {
+            for p in Fetcher.matches(page, "href=[\"']/index/\(slug)/(\\d+)/[\""]").map({ $0.0 }) {
                 if let v = Int(p), v > maxPage { maxPage = v }
             }
             if pageIdx == 1 && maxPage == 1 { break }
@@ -296,7 +296,8 @@ final class SourceKanunu: NovelSource {
 
 enum Sites {
     static let all: [NovelSource] = [Source88Shuba(), SourceUukan(), SourceKanunu()]
-    static func byID(_ id: String) -> NovelSource? { all.first { $0.id == id } }
+    static let custom = SourceCustomURL()
+    static func byID(_ id: String) -> NovelSource? { id == "custom" ? custom : all.first { $0.id == id } }
 
     static func sortChapters(_ list: [ChapterInfo]) -> [ChapterInfo] {
         let fullWidth = Array("０１２３４５６７８９")
@@ -323,5 +324,94 @@ enum Sites {
             return numbered.map { $0.1 } + unnumbered
         }
         return list.reversed()
+    }
+}
+
+
+// MARK: - Custom URL Novel Helper
+
+enum CustomNovelLink {
+    static func makeNovel(from rawURL: String, title: String? = nil) -> Novel? {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalized = trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://")
+            ? trimmed
+            : "https://" + trimmed
+        guard let url = URL(string: normalized), let host = url.host?.lowercased() else { return nil }
+
+        let sourceID: String
+        if host.contains("88shuba") {
+            sourceID = "shuba88"
+        } else if host.contains("uukanshu") {
+            sourceID = "uukan"
+        } else if host.contains("kanunu") {
+            sourceID = "kanunu"
+        } else {
+            sourceID = "custom"
+        }
+
+        let fallbackTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? title!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : (url.lastPathComponent.isEmpty || url.lastPathComponent == "/" ? host : url.lastPathComponent)
+
+        return Novel(
+            source: sourceID,
+            url: normalized,
+            title: fallbackTitle,
+            author: host,
+            blurb: "Added via direct novel link.",
+            latest: ""
+        )
+    }
+}
+
+final class SourceCustomURL: NovelSource {
+    let id = "custom"
+    let name = "Web Link"
+    let note = "Direct novel or chapter URL"
+    let supportsSearch = false
+    let categories: [SiteCategory] = []
+
+    func browse(category: SiteCategory?, page: Int) async throws -> [Novel] { [] }
+    func search(_ query: String) async throws -> [Novel] { throw SourceError.searchUnavailable }
+
+    func detail(of novel: Novel) async throws -> NovelDetail {
+        let html = try await Fetcher.getString(novel.url, referer: novel.url)
+        var n = novel
+        if let h1 = Fetcher.firstGroup(html, "<h1[^>]*>(.*?)</h1>") {
+            let cleaned = Fetcher.clean(Fetcher.stripTags(h1))
+            if !cleaned.isEmpty { n.title = cleaned }
+        } else if let t = Fetcher.firstGroup(html, "<title[^>]*>(.*?)</title>") {
+            let cleaned = Fetcher.clean(Fetcher.stripTags(t))
+            if !cleaned.isEmpty { n.title = cleaned }
+        }
+
+        let chapter = ChapterInfo(idx: 0, title: n.title, url: novel.url)
+        return NovelDetail(novel: n, blurb: n.blurb, chapters: [chapter])
+    }
+
+    func chapterText(_ chapter: ChapterInfo, bookURL: String) async throws -> ChapterText {
+        let html = try await Fetcher.getString(chapter.url, referer: bookURL)
+        let title = Fetcher.clean(Fetcher.stripTags(
+            Fetcher.firstGroup(html, "<h1[^>]*>(.*?)</h1>")
+            ?? Fetcher.firstGroup(html, "<title[^>]*>(.*?)</title>")
+            ?? chapter.title
+        ))
+
+        let body = Fetcher.firstGroup(html, "<article[^>]*>(.*?)</article>")
+            ?? Fetcher.firstGroup(html, "<div[^>]*id=[\"']content[\"'][^>]*>(.*?)</div>")
+            ?? Fetcher.firstGroup(html, "<div[^>]*class=[\"'][^\"']*(?:readcotent|chapter-content|content)[^\"']*[\"'][^>]*>(.*?)</div>")
+            ?? Fetcher.firstGroup(html, "<body[^>]*>(.*?)</body>")
+            ?? html
+
+        let paras = Fetcher.stripTags(body)
+            .split(separator: "\n")
+            .map { Fetcher.clean(String($0)) }
+            .filter { $0.count >= 2 }
+
+        guard !paras.isEmpty else {
+            throw SourceError.badResponse("No readable text found at this link.")
+        }
+        return ChapterText(title: title, paragraphs: paras)
     }
 }
