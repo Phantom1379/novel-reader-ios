@@ -1,8 +1,8 @@
 import Foundation
 
 struct Novel: Identifiable, Hashable, Codable {
-    var source: String      // source id
-    var url: String         // absolute book page URL
+    var source: String
+    var url: String
     var title: String
     var author: String
     var blurb: String

@@ -20,7 +20,11 @@ enum Fetcher {
     }()
 
     static func getString(_ url: String, method: String = "GET", body: [String: String]? = nil, referer: String? = nil) async throws -> String {
-        var req = URLRequest(url: URL(string: url)!)
+        guard let parsedURL = URL(string: url) else {
+            throw SourceError.badResponse("Invalid URL: \(url)")
+        }
+        var req = URLRequest(url: parsedURL)
+        req.httpMethod = method
         req.timeoutInterval = 25
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
         req.setValue("text/html,application/xhtml+xml,*/*;q=0.8", forHTTPHeaderField: "Accept")
@@ -54,8 +58,6 @@ enum Fetcher {
         return String(decoding: data, as: UTF8.self)
     }
 
-    // MARK: HTML helpers
-
     static func stripTags(_ s: String) -> String {
         var t = s
         t = t.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: [.regularExpression, .caseInsensitive])
@@ -66,14 +68,13 @@ enum Fetcher {
 
     static func unescape(_ s: String) -> String {
         var t = s
-        let map: [String: String] = ["&nbsp;": "\u{00A0}", "&amp;": "&", "&lt;": "<", "&gt;": ">",
-                                     "&quot;": "\"",
-                                     "&emsp;": "\u{2003}", "&ensp;": "\u{2002}",
-                                     "&mdash;": "\u{2014}", "&hellip;": "\u{2026}", "&middot;": "\u{00B7}",
-                                     "&ldquo;": "\u{201C}", "&rdquo;": "\u{201D}", "&rsquo;": "\u{2019}", "&lsquo;": "\u{2018}"]
+        let map: [String: String] = [
+            "&nbsp;": "\u{00A0}", "&amp;": "&", "&lt;": "<", "&gt;": ">",
+            "&quot;": "\"", "&emsp;": "\u{2003}", "&ensp;": "\u{2002}",
+            "&mdash;": "\u{2014}", "&hellip;": "\u{2026}", "&middot;": "\u{00B7}",
+            "&ldquo;": "\u{201C}", "&rdquo;": "\u{201D}", "&rsquo;": "\u{2019}", "&lsquo;": "\u{2018}"
+        ]
         for (k, v) in map { t = t.replacingOccurrences(of: k, with: v) }
-        // Numeric entities (&#39; and &#x27;) walked manually: the regex-replacement
-        // overload that takes a closure does not exist on String.
         if let r = try? NSRegularExpression(pattern: "&#(x[0-9a-fA-F]+|[0-9]+);") {
             let ns = t as NSString
             var out = ""
@@ -81,7 +82,8 @@ enum Fetcher {
             for m in r.matches(in: t, range: NSRange(location: 0, length: ns.length)) {
                 let g = ns.substring(with: m.range(at: 1))
                 var ch = ""
-                if let v = UInt32(g.hasPrefix("x") || g.hasPrefix("X") ? String(g.dropFirst()) : g, radix: g.hasPrefix("x") || g.hasPrefix("X") ? 16 : 10),
+                let isHex = g.hasPrefix("x") || g.hasPrefix("X")
+                if let v = UInt32(isHex ? String(g.dropFirst()) : g, radix: isHex ? 16 : 10),
                    let sc = UnicodeScalar(v) {
                     ch = String(sc)
                 }
@@ -98,7 +100,8 @@ enum Fetcher {
 
     static func firstGroup(_ html: String, _ pattern: String) -> String? {
         guard let r = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else { return nil }
-        guard let m = r.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)), m.numberOfRanges > 1,
+        guard let m = r.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+              m.numberOfRanges > 1,
               let rng = Range(m.range(at: 1), in: html) else { return nil }
         return String(html[rng])
     }
@@ -115,7 +118,7 @@ enum Fetcher {
     }
 
     static func clean(_ s: String) -> String {
-        s.replacingOccurrences(of: "[\u{00A0}\u{2003}\u{2002}\\t ]+", with: " ", options: .regularExpression)
+        s.replacingOccurrences(of: "[\u{00A0}\u{2003}\u{2002}\t ]+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
