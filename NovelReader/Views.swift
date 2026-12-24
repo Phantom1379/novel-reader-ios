@@ -92,18 +92,23 @@ struct RootView: View {
     @State private var section: Section = .browse
     @State private var reading: ReadingTarget?
 
-    enum Section: Hashable { case library, browse, search, settings }
+    enum Section: Hashable, CaseIterable { case library, browse, search, settings }
 
     var body: some View {
         Group {
             if hSize == .regular {
                 NavigationSplitView {
-                    List(selection: $section) {
-                        Label("Library", systemImage: "books.vertical").tag(Section.library)
-                        Label("Browse", systemImage: "globe.asia.australia").tag(Section.browse)
-                        Label("Search", systemImage: "magnifyingglass").tag(Section.search)
-                        Label("Settings", systemImage: "gearshape").tag(Section.settings)
+                    List {
+                        ForEach(Section.allCases, id: \.self) { s in
+                            Button {
+                                section = s
+                            } label: {
+                                Label(s.title, systemImage: s.icon)
+                                    .foregroundStyle(section == s ? Color.accentColor : Color.primary)
+                            }
+                        }
                     }
+                    .listStyle(.sidebar)
                     .navigationTitle("Novel Reader")
                 } detail: {
                     detailView
@@ -133,6 +138,26 @@ struct RootView: View {
         case .browse: BrowseView(library: library) { n, i in reading = ReadingTarget(novel: n, idx: i) }
         case .search: SearchView(library: library) { n, i in reading = ReadingTarget(novel: n, idx: i) }
         case .settings: SettingsView(settings: settings)
+        }
+    }
+}
+
+extension RootView.Section {
+    var title: String {
+        switch self {
+        case .library: return "Library"
+        case .browse: return "Browse"
+        case .search: return "Search"
+        case .settings: return "Settings"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .library: return "books.vertical"
+        case .browse: return "globe.asia.australia"
+        case .search: return "magnifyingglass"
+        case .settings: return "gearshape"
         }
     }
 }
