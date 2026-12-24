@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 
 enum SourceError: LocalizedError {
     case searchUnavailable
@@ -12,11 +13,19 @@ enum SourceError: LocalizedError {
 }
 
 enum Fetcher {
-    static let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+    static let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
     static let gb18030: String.Encoding = {
         let enc = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
         return String.Encoding(rawValue: enc)
+    }()
+
+    static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.httpCookieStorage = HTTPCookieStorage.shared
+        config.httpCookieAcceptPolicy = .always
+        config.httpShouldSetCookies = true
+        return URLSession(configuration: config)
     }()
 
     static func getString(_ url: String, method: String = "GET", body: [String: String]? = nil, referer: String? = nil) async throws -> String {
@@ -27,19 +36,109 @@ enum Fetcher {
         req.httpMethod = method
         req.timeoutInterval = 25
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
-        req.setValue("text/html,application/xhtml+xml,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        req.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        req.setValue("1", forHTTPHeaderField: "Upgrade-Insecure-Requests")
         if let referer { req.setValue(referer, forHTTPHeaderField: "Referer") }
         if let body {
             req.httpMethod = "POST"
             req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
             req.httpBody = formEncode(body).data(using: .utf8)
         }
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200..<400).contains(http.statusCode) else {
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-            throw SourceError.badResponse("Site returned \(code)")
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw SourceError.badResponse("No HTTP response")
         }
-        return decode(data)
+        let decoded = decode(data)
+        if http.statusCode == 403 || isChallengePage(decoded) {
+            if method == "GET", let webHTML = try? await fetchViaWebView(parsedURL, referer: referer), !webHTML.isEmpty {
+                return webHTML
+            }
+            throw SourceError.badResponse("Blocked by site (HTTP \(http.statusCode) / anti-bot challenge).")
+        }
+        guard (200..<400).contains(http.statusCode) else {
+            throw SourceError.badResponse("Site returned \(http.statusCode)")
+        }
+        return decoded
+    }
+
+    private static func isChallengePage(_ html: String) -> Bool {
+        let lower = html.lowercased()
+        return lower.contains("cf-browser-verification")
+            || lower.contains("just a moment...")
+            || lower.contains("ddos-guard")
+            || (lower.contains("window._cf_chl_opt") && html.count < 12000)
+    }
+
+    @MainActor
+    private static func fetchViaWebView(_ url: URL, referer: String?) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            let loader = WebFetcher(continuation: continuation)
+            loader.load(url: url, referer: referer)
+        }
+    }
+
+    @MainActor
+    private final class WebFetcher: NSObject, WKNavigationDelegate {
+        private var webView: WKWebView?
+        private var continuation: CheckedContinuation<String, Error>?
+        private var finished = false
+
+        init(continuation: CheckedContinuation<String, Error>) {
+            self.continuation = continuation
+            super.init()
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .default()
+            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+            wv.customUserAgent = Fetcher.ua
+            wv.navigationDelegate = self
+            self.webView = wv
+        }
+
+        func load(url: URL, referer: String?) {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 20
+            if let referer { req.setValue(referer, forHTTPHeaderField: "Referer") }
+            webView?.load(req)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 14) { [weak self] in
+                self?.finishWithCurrentHTML()
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                self?.finishWithCurrentHTML()
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            finish(result: .failure(error))
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            finish(result: .failure(error))
+        }
+
+        private func finishWithCurrentHTML() {
+            guard !finished, let wv = webView else { return }
+            wv.evaluateJavaScript("document.documentElement.outerHTML") { [weak self] res, _ in
+                let html = res as? String ?? ""
+                if html.isEmpty {
+                    self?.finish(result: .failure(SourceError.badResponse("Empty WebView response")))
+                } else {
+                    self?.finish(result: .success(html))
+                }
+            }
+        }
+
+        private func finish(result: Result<String, Error>) {
+            guard !finished else { return }
+            finished = true
+            webView?.stopLoading()
+            webView = nil
+            continuation?.resume(with: result)
+            continuation = nil
+        }
     }
 
     static func formEncode(_ params: [String: String]) -> String {
@@ -53,8 +152,9 @@ enum Fetcher {
     }
 
     static func decode(_ data: Data) -> String {
-        if let s = String(data: data, encoding: .utf8) { return s }
+        if let s = String(data: data, encoding: .utf8), !s.contains("\u{FFFD}") { return s }
         if let s = String(data: data, encoding: gb18030) { return s }
+        if let s = String(data: data, encoding: .utf8) { return s }
         return String(decoding: data, as: UTF8.self)
     }
 
