@@ -1,0 +1,8 @@
+NovelReader/Assets.xcassets/AppIcon.appiconset/*.png
+*.ipa
+thirdparty/
+.build/
+llama-build*.txt
+ci-debug-log.txt
+probe*.py
+*.html
