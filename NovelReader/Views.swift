@@ -44,17 +44,20 @@ final class ReaderSession: ObservableObject {
 
             let key = TranslationCache.key(novel: novel, chapter: chapter, engine: Translator.engine)
             if let cached = TranslationCache.load(key) {
-                translated = cached; total = cached.count; done = cached.count; state = ""
+                let mapped = cached.map { Translator.applyGlossary($0, glossary: settings.glossary) }
+                translated = mapped; total = mapped.count; done = mapped.count; state = ""
             } else if !settings.geminiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 total = text?.paragraphs.count ?? 0
                 translated = Array(repeating: "", count: total)
                 state = "Translating 0/\(total)"
                 transBusy = true
                 let novelID = novel
+                let glossary = settings.glossary
                 let res = try await Translator.translate(
                     paragraphs: text?.paragraphs ?? [],
                     novel: novelID,
-                    key: settings.geminiKey
+                    key: settings.geminiKey,
+                    glossary: glossary
                 ) { [weak self] n, partial in
                     Task { @MainActor in
                         guard let self else { return }
@@ -121,7 +124,7 @@ struct RootView: View {
                     }
                     .scrollContentBackground(.hidden)
                     .animeBackground()
-                    .navigationTitle("Novel Reader")
+                    .navigationTitle("WTR-Lab Reader")
                 } detail: {
                     detailView
                 }
@@ -134,7 +137,7 @@ struct RootView: View {
                     SearchView(library: library, settings: settings, uiTranslator: uiTranslator) { n, i in reading = ReadingTarget(novel: n, idx: i) }
                         .tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(Section.search)
                     SettingsView(settings: settings, uiTranslator: uiTranslator)
-                        .tabItem { Label("Config", systemImage: "slider.horizontal.3") }.tag(Section.settings)
+                        .tabItem { Label("Glossary & UI", systemImage: "slider.horizontal.3") }.tag(Section.settings)
                 }
                 .tint(AnimeTheme.sakura)
             }
@@ -168,7 +171,7 @@ extension RootView.Section {
         case .library: return "Shelf"
         case .browse: return "Discover"
         case .search: return "Search"
-        case .settings: return "Config"
+        case .settings: return "Glossary & UI"
         }
     }
 
@@ -247,7 +250,7 @@ struct LibraryView: View {
                     ContentUnavailableView(
                         "Your Shelf Is Empty",
                         systemImage: "sparkles.tv",
-                        description: Text("Bookmark novels in Discover to build your anime reading queue.")
+                        description: Text("Bookmark novels in Discover to build your MTL reading queue.")
                     )
                 }
             }
@@ -296,7 +299,7 @@ struct BrowseView: View {
                 } else if uiTranslator.isTranslating {
                     HStack(spacing: 6) {
                         ProgressView().scaleEffect(0.75).tint(AnimeTheme.sakura)
-                        Text("Auto-translating page with Gemini…")
+                        Text("MTL Engine translating catalog…")
                             .font(.caption2.monospaced())
                             .foregroundStyle(AnimeTheme.cyanGlow)
                         Spacer()
@@ -386,7 +389,7 @@ struct BrowseView: View {
             }
             .padding(.top, 6)
             .animeBackground()
-            .navigationTitle("Discover")
+            .navigationTitle("Novel Finder")
             .task(id: sourceID + "#" + String(catIdx)) { if novels.isEmpty { load() } }
             .onChange(of: settings.geminiKey) { _, _ in enqueueVisible() }
             .overlay {
@@ -577,7 +580,7 @@ struct SearchView: View {
     }
 }
 
-// MARK: - Reader
+// MARK: - Reader (WTR-Lab inspired)
 
 struct ReaderView: View {
     let novel: Novel
@@ -589,6 +592,15 @@ struct ReaderView: View {
     @StateObject private var session = ReaderSession()
     @Environment(\.horizontalSizeClass) var hSize
     @State private var showChaptersSheet = false
+    @State private var showReaderControls = false
+    @State private var showGlossarySheet = false
+    @State private var termSrc = ""
+    @State private var termDst = ""
+
+    private var progressFraction: Double {
+        let totalCh = max(1, session.detail?.chapters.count ?? 1)
+        return min(1.0, Double(session.chapterIdx + 1) / Double(totalCh))
+    }
 
     var body: some View {
         NavigationStack {
@@ -603,7 +615,7 @@ struct ReaderView: View {
                     textPane
                 }
             }
-            .animeBackground()
+            .background(AnimeTheme.paperBackground(for: settings.readerTheme).ignoresSafeArea())
             .navigationTitle(uiTranslator.display(session.original?.title ?? novel.title, showOriginal: settings.showOriginal))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -617,20 +629,16 @@ struct ReaderView: View {
                             Image(systemName: "list.bullet.indent")
                         }
                     }
-                    Button {
-                        settings.fontSize = max(13, settings.fontSize - 1); settings.save()
-                    } label: {
-                        Image(systemName: "textformat.size.smaller")
+                    Button { showGlossarySheet = true } label: {
+                        Image(systemName: "character.book.closed")
                     }
-                    Button {
-                        settings.fontSize = min(30, settings.fontSize + 1); settings.save()
-                    } label: {
-                        Image(systemName: "textformat.size.larger")
+                    Button { showReaderControls = true } label: {
+                        Image(systemName: "textformat")
                     }
                     Button {
                         settings.showOriginal.toggle(); settings.save()
                     } label: {
-                        Text(settings.showOriginal ? "原文" : "EN")
+                        Text(settings.showOriginal ? "RAW" : "MTL")
                             .font(.caption.monospaced().bold())
                             .padding(.horizontal, 8).padding(.vertical, 4)
                             .background(Capsule().fill(AnimeTheme.accentGradient))
@@ -649,6 +657,85 @@ struct ReaderView: View {
                                 Button("Done") { showChaptersSheet = false }
                             }
                         }
+                }
+                .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showReaderControls) {
+                NavigationStack {
+                    Form {
+                        Section("Paper Theme") {
+                            Picker("Theme", selection: $settings.readerTheme) {
+                                ForEach(ReaderTheme.allCases) { t in
+                                    Text(t.rawValue).tag(t)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                        Section("Typography") {
+                            HStack {
+                                Text("Font Size")
+                                Slider(value: $settings.fontSize, in: 14...30, step: 1)
+                                Text("\(Int(settings.fontSize))pt").font(.caption.monospaced())
+                            }
+                            HStack {
+                                Text("Line Spacing")
+                                Slider(value: $settings.lineSpacingFactor, in: 0.25...0.95, step: 0.05)
+                                Text(String(format: "%.2f", settings.lineSpacingFactor)).font(.caption.monospaced())
+                            }
+                            HStack {
+                                Text("Column Width")
+                                Slider(value: $settings.readerWidth, in: 460...960, step: 20)
+                                Text("\(Int(settings.readerWidth))px").font(.caption.monospaced())
+                            }
+                        }
+                        Section("MTL Mode") {
+                            Toggle("Dual / Bilingual Paragraphs", isOn: $settings.bilingualMode)
+                            Toggle("Show Original RAW", isOn: $settings.showOriginal)
+                        }
+                    }
+                    .navigationTitle("Reader Controls")
+                    .onChange(of: settings.fontSize) { _, _ in settings.save() }
+                    .onChange(of: settings.lineSpacingFactor) { _, _ in settings.save() }
+                    .onChange(of: settings.readerWidth) { _, _ in settings.save() }
+                    .onChange(of: settings.bilingualMode) { _, _ in settings.save() }
+                    .onChange(of: settings.showOriginal) { _, _ in settings.save() }
+                    .onChange(of: settings.readerTheme) { _, _ in settings.save() }
+                }
+                .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showGlossarySheet) {
+                NavigationStack {
+                    List {
+                        Section("Add Term Mapping") {
+                            TextField("Source / MTL term (e.g. 宗门 or Sect)", text: $termSrc)
+                            TextField("Preferred English term", text: $termDst)
+                            Button("Save Term") {
+                                let k = termSrc.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let v = termDst.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !k.isEmpty, !v.isEmpty else { return }
+                                settings.glossary[k] = v
+                                settings.save()
+                                termSrc = ""; termDst = ""
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(AnimeTheme.sakura)
+                        }
+                        Section("Saved Glossary (\(settings.glossary.count))") {
+                            ForEach(settings.glossary.keys.sorted(), id: \.self) { key in
+                                HStack {
+                                    Text(key).font(.subheadline.bold())
+                                    Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
+                                    Text(settings.glossary[key] ?? "").foregroundStyle(AnimeTheme.cyanGlow)
+                                }
+                            }
+                            .onDelete { idx in
+                                let keys = settings.glossary.keys.sorted()
+                                for i in idx { settings.glossary.removeValue(forKey: keys[i]) }
+                                settings.save()
+                            }
+                        }
+                    }
+                    .navigationTitle("Novel Glossary")
                 }
                 .presentationDetents([.medium, .large])
             }
@@ -694,99 +781,122 @@ struct ReaderView: View {
     }
 
     private var textPane: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    if let err = session.error {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(err).foregroundStyle(AnimeTheme.sakura).font(.footnote)
-                            Button("Retry") {
-                                session.open(novel: novel, idx: session.chapterIdx, settings: settings, library: library)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(AnimeTheme.violet)
-                        }
-                        .padding()
-                        .animeCard()
-                    }
-
-                    if !session.state.isEmpty {
-                        HStack(spacing: 10) {
-                            ProgressView().tint(AnimeTheme.sakura)
-                            Text(session.state)
-                                .font(.footnote.monospaced())
-                                .foregroundStyle(AnimeTheme.cyanGlow)
-                            if session.total > 0 {
-                                Spacer()
-                                Text("\(Int(Double(session.done) / Double(max(1, session.total)) * 100))%")
-                                    .font(.caption.monospaced().bold())
-                                    .foregroundStyle(AnimeTheme.sakura)
-                            }
-                        }
-                        .padding(12)
-                        .animeCard()
-                    }
-
-                    let paras = session.original?.paragraphs ?? []
-                    ForEach(Array(paras.enumerated()), id: \.offset) { i, p in
-                        Text(display(i: i, original: p))
-                            .font(.system(size: settings.fontSize, design: .serif))
-                            .lineSpacing(settings.fontSize * 0.45)
-                            .foregroundStyle(.white.opacity(0.92))
-                            .textSelection(.enabled)
-                            .id(i)
-                    }
-
-                    if session.original != nil && !session.transBusy {
-                        HStack(spacing: 14) {
-                            Button {
-                                session.go(-1, settings: settings, library: library)
-                            } label: {
-                                Label("Prev Ch.", systemImage: "chevron.left")
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(AnimeTheme.violet)
-                            .disabled(session.chapterIdx <= 0)
-
-                            Button {
-                                session.go(1, settings: settings, library: library)
-                            } label: {
-                                Label("Next Ch.", systemImage: "chevron.right")
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(AnimeTheme.sakura)
-                            .disabled(session.detail.map { session.chapterIdx >= $0.chapters.count - 1 } ?? false)
-                        }
-                        .padding(.top, 28)
-                    }
+        VStack(spacing: 0) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(.white.opacity(0.08))
+                    Rectangle()
+                        .fill(AnimeTheme.accentGradient)
+                        .frame(width: geo.size.width * progressFraction)
                 }
-                .frame(maxWidth: 740, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 24)
             }
-            .onChange(of: session.chapterIdx) { _, _ in
-                proxy.scrollTo(0, anchor: .top)
+            .frame(height: 3)
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if let err = session.error {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(err).foregroundStyle(AnimeTheme.sakura).font(.footnote)
+                                Button("Retry") {
+                                    session.open(novel: novel, idx: session.chapterIdx, settings: settings, library: library)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(AnimeTheme.violet)
+                            }
+                            .padding()
+                            .animeCard()
+                        }
+
+                        if !session.state.isEmpty {
+                            HStack(spacing: 10) {
+                                ProgressView().tint(AnimeTheme.sakura)
+                                Text(session.state)
+                                    .font(.footnote.monospaced())
+                                    .foregroundStyle(AnimeTheme.cyanGlow)
+                                if session.total > 0 {
+                                    Spacer()
+                                    Text("\(Int(Double(session.done) / Double(max(1, session.total)) * 100))%")
+                                        .font(.caption.monospaced().bold())
+                                        .foregroundStyle(AnimeTheme.sakura)
+                                }
+                            }
+                            .padding(12)
+                            .animeCard()
+                        }
+
+                        let paras = session.original?.paragraphs ?? []
+                        ForEach(Array(paras.enumerated()), id: \.offset) { i, p in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(display(i: i, original: p))
+                                    .font(.system(size: settings.fontSize, design: .serif))
+                                    .lineSpacing(settings.fontSize * settings.lineSpacingFactor)
+                                    .foregroundStyle(AnimeTheme.paperText(for: settings.readerTheme))
+                                    .textSelection(.enabled)
+
+                                if settings.bilingualMode && !settings.showOriginal {
+                                    Text(p)
+                                        .font(.system(size: max(12, settings.fontSize - 3)))
+                                        .foregroundStyle(AnimeTheme.paperText(for: settings.readerTheme).opacity(0.55))
+                                }
+                            }
+                            .id(i)
+                        }
+
+                        if session.original != nil && !session.transBusy {
+                            HStack(spacing: 14) {
+                                Button {
+                                    session.go(-1, settings: settings, library: library)
+                                } label: {
+                                    Label("Prev Ch.", systemImage: "chevron.left")
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 12)
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(AnimeTheme.violet)
+                                .disabled(session.chapterIdx <= 0)
+
+                                Button {
+                                    session.go(1, settings: settings, library: library)
+                                } label: {
+                                    Label("Next Ch.", systemImage: "chevron.right")
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 12)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(AnimeTheme.sakura)
+                                .disabled(session.detail.map { session.chapterIdx >= $0.chapters.count - 1 } ?? false)
+                            }
+                            .padding(.top, 28)
+                        }
+                    }
+                    .frame(maxWidth: settings.readerWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 24)
+                }
+                .onChange(of: session.chapterIdx) { _, _ in
+                    proxy.scrollTo(0, anchor: .top)
+                }
             }
         }
     }
 
     private func display(i: Int, original: String) -> String {
         if !settings.showOriginal, session.translated.indices.contains(i), !session.translated[i].isEmpty {
-            return session.translated[i]
+            return Translator.applyGlossary(session.translated[i], glossary: settings.glossary)
         }
         if !settings.showOriginal, session.transBusy || session.busy {
-            return session.translated.indices.contains(i) && !session.translated[i].isEmpty ? session.translated[i] : original
+            if session.translated.indices.contains(i), !session.translated[i].isEmpty {
+                return Translator.applyGlossary(session.translated[i], glossary: settings.glossary)
+            }
+            return original
         }
         return original
     }
 }
 
-// MARK: - Settings
+// MARK: - Settings / Glossary & UI
 
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
@@ -796,28 +906,44 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Gemini Translation") {
+                Section("Gemini MTL Engine") {
                     SecureField("Gemini API key (aistudio.google.com)", text: $settings.geminiKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .onChange(of: settings.geminiKey) { _, _ in settings.save() }
-                    Text("Once saved, Discover, categories, Shelf, Search, and chapters auto-translate with Gemini (gemini-3.1-flash-lite) and cache locally.")
+                    Text("Auto-translates Novel Finder, Shelf, Search, and chapters using Gemini (gemini-3.1-flash-lite) with your saved glossary.")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
-                Section("Reader Typography") {
-                    HStack {
-                        Text("Size")
-                        Slider(value: $settings.fontSize, in: 13...30, step: 1)
-                            .tint(AnimeTheme.sakura)
-                        Text("\(Int(settings.fontSize))pt")
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
+                Section("Reader & Paper") {
+                    Picker("Paper Theme", selection: $settings.readerTheme) {
+                        ForEach(ReaderTheme.allCases) { t in
+                            Text(t.rawValue).tag(t)
+                        }
                     }
-                    .onChange(of: settings.fontSize) { _, _ in settings.save() }
+                    .pickerStyle(.segmented)
+                    .onChange(of: settings.readerTheme) { _, _ in settings.save() }
 
-                    Toggle("Default to Original Chinese", isOn: $settings.showOriginal)
+                    Toggle("Dual / Bilingual Paragraphs", isOn: $settings.bilingualMode)
+                        .tint(AnimeTheme.cyanGlow)
+                        .onChange(of: settings.bilingualMode) { _, _ in settings.save() }
+
+                    Toggle("Default to Original RAW", isOn: $settings.showOriginal)
                         .tint(AnimeTheme.violet)
                         .onChange(of: settings.showOriginal) { _, _ in settings.save() }
+                }
+                Section("Glossary Terms (\(settings.glossary.count))") {
+                    if settings.glossary.isEmpty {
+                        Text("Open any chapter and tap the book-term icon to pin character names, sects, or cultivation terms.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(settings.glossary.keys.sorted(), id: \.self) { key in
+                            HStack {
+                                Text(key)
+                                Spacer()
+                                Text(settings.glossary[key] ?? "").foregroundStyle(AnimeTheme.sakura)
+                            }
+                        }
+                    }
                 }
                 Section("Storage") {
                     Button(cacheCleared ? "Cache Cleared ✓" : "Clear Translation Cache") {
@@ -827,14 +953,10 @@ struct SettingsView: View {
                     }
                     .foregroundStyle(AnimeTheme.sakura)
                 }
-                Section("Sources") {
-                    Text("八八书吧 (88shuba.com), UU看书 (uukanshu.cc), 努努书坊 (kanunu8.com).")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
             }
             .scrollContentBackground(.hidden)
             .animeBackground()
-            .navigationTitle("Config")
+            .navigationTitle("Glossary & UI")
         }
     }
 }
