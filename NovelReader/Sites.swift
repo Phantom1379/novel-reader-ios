@@ -18,13 +18,11 @@ protocol NovelSource {
     func chapterText(_ chapter: ChapterInfo, bookURL: String) async throws -> ChapterText
 }
 
-// MARK: - 八八书吧 (88shuba.com)
-
 final class Source88Shuba: NovelSource {
     let id = "shuba88"
     let name = "八八书吧"
     let note = "Big simplified-Chinese aggregator"
-    let supportsSearch = false   // search sits behind a login wall
+    let supportsSearch = false
     let base = "https://www.88shuba.com"
     let categories = [
         SiteCategory(name: "推荐", path: "0"),
@@ -65,7 +63,6 @@ final class Source88Shuba: NovelSource {
         if let b = Fetcher.firstGroup(html, "(?:简介|簡介|内容简介)[：:]?</[^>]+>\\s*(?:<[^>]+>\\s*)*([^<]{20,400})") { blurb = Fetcher.clean(b) }
         if blurb.isEmpty, let b = Fetcher.firstGroup(html, "<div[^>]*class=\"[^\"]*intro[^\"]*\"[^>]*>(.*?)</div>") { blurb = Fetcher.clean(Fetcher.stripTags(b)) }
 
-        // Chapter list: paginated at /index/<slug>/<page>/
         let slug = slugOf(novel.url)
         var chapters: [ChapterInfo] = []
         var pageIdx = 1
@@ -87,7 +84,6 @@ final class Source88Shuba: NovelSource {
             if pageIdx == 1 && maxPage == 1 { break }
             pageIdx += 1
         }
-        // Site lists newest first; sort by chapter number when titles carry one.
         chapters = Sites.sortChapters(chapters)
         for (i, _) in chapters.enumerated() { chapters[i].idx = i }
         return NovelDetail(novel: n, blurb: blurb, chapters: chapters)
@@ -118,8 +114,6 @@ final class Source88Shuba: NovelSource {
         return p.split(separator: "/").first.map(String.init) ?? p
     }
 }
-
-// MARK: - UU看书 (uukanshu.cc)
 
 final class SourceUukan: NovelSource {
     let id = "uukan"
@@ -204,8 +198,6 @@ final class SourceUukan: NovelSource {
     }
 }
 
-// MARK: - 努努书坊 (kanunu8.com) — classics and literary works
-
 final class SourceKanunu: NovelSource {
     let id = "kanunu"
     let name = "努努书坊"
@@ -288,17 +280,22 @@ enum Sites {
     static func byID(_ id: String) -> NovelSource? { all.first { $0.id == id } }
 
     static func sortChapters(_ list: [ChapterInfo]) -> [ChapterInfo] {
+        let fullWidth = Array("０１２３４５６７８９")
+        let asciiDigits = Array("0123456789")
         var numbered: [(Int, ChapterInfo)] = []
         var unnumbered: [ChapterInfo] = []
+
         for c in list {
             if let m = c.title.range(of: "第\\s*([0-9０-９]+)\\s*[章回节卷]", options: .regularExpression) {
-                let digits = String(c.title[m]).filter { $0.isNumber || "０１２３４５６７８９".contains($0) }
-                let ascii = digits.map { d -> Character in
-                    let scalars = "０１２３４５６７８９"
-                    if let i = scalars.firstIndex(of: d) { return Array(scalars)[scalars.distance(from: scalars.startIndex, to: i)] }
-                    return d
+                let converted = String(c.title[m]).compactMap { ch -> Character? in
+                    if let idx = fullWidth.firstIndex(of: ch) { return asciiDigits[idx] }
+                    if ch.isASCII && ch.isNumber { return ch }
+                    return nil
                 }
-                if let v = Int(String(ascii)) { numbered.append((v, c)); continue }
+                if let v = Int(String(converted)) {
+                    numbered.append((v, c))
+                    continue
+                }
             }
             unnumbered.append(c)
         }
