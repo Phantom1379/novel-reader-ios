@@ -546,7 +546,7 @@ struct SettingsView: View {
                 Section("Translation") {
                     SecureField("Gemini API key (free from aistudio.google.com)", text: $settings.geminiKey)
                         .onChange(of: settings.geminiKey) { _ in settings.save() }
-                    Text("Chapters are translated online with Google's Gemini (gemini-2.5-flash). The free tier of the Gemini API is enough for whole novels. Get a key at aistudio.google.com/apikey.")
+                    Text("Chapters are translated online with Google's Gemini (gemini-3.5-flash-lite). The free tier of the Gemini API is enough for whole novels. Get a key at aistudio.google.com/apikey.")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 Section("Reading") {

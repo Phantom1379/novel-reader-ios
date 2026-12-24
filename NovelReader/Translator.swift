@@ -41,7 +41,7 @@ enum Translator {
     private static func gemini(_ paras: [String], key: String) async throws -> [String] {
         let text = paras.joined(separator: "\n\n")
         let prompt = "Translate this Chinese novel excerpt to English.\n\n\(text)"
-        var req = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=\(key)")!)
+        var req = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=\(key)")!)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.timeoutInterval = 60
