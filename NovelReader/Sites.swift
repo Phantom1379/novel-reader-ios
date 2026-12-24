@@ -40,14 +40,14 @@ final class Source88Shuba: NovelSource {
         let cat = category?.path ?? "0"
         let html = try await Fetcher.getString("\(base)/sort-\(cat)-\(page).html", referer: base + "/")
         var out: [Novel] = []
-        for (href, inner) in Fetcher.matches(html, "<a[^>]+href=\"/([a-z0-9]{6})/\"[^>]*>(.*?)</a>") {
-            var lines = inner.replacingOccurrences(of: "<br>", with: "\n", options: .caseInsensitive)
-            lines = Fetcher.stripTags(lines)
+        for (href, inner) in Fetcher.matches(html, "<a[^>]+href=[\"'](?:https?://[^\"']+)?/([a-z0-9]{5,10})/?[\"'][^>]*>(.*?)</a>") {
+            let lines = Fetcher.stripTags(inner)
             let parts = lines.split(separator: "\n").map { Fetcher.clean(String($0)) }.filter { !$0.isEmpty }
             guard let title = parts.first, title.count >= 2 else { continue }
             let blurb = parts.dropFirst().joined(separator: " ")
-            if out.contains(where: { $0.url == "\(base)/\(href)/" }) { continue }
-            out.append(Novel(source: id, url: "\(base)/\(href)/", title: title, author: "", blurb: String(blurb.prefix(160)), latest: ""))
+            let fullURL = "\(base)/\(href)/"
+            if out.contains(where: { $0.url == fullURL }) { continue }
+            out.append(Novel(source: id, url: fullURL, title: title, author: "", blurb: String(blurb.prefix(160)), latest: ""))
         }
         return out
     }
@@ -58,10 +58,10 @@ final class Source88Shuba: NovelSource {
         let html = try await Fetcher.getString(novel.url, referer: base + "/")
         var n = novel
         n.title = Fetcher.clean(Fetcher.firstGroup(html, "<h1[^>]*>(.*?)</h1>") ?? novel.title)
-        if let a = Fetcher.firstGroup(html, "href=\"/author/[^\"]*\"[^>]*>([^<]{1,40})</a>") { n.author = Fetcher.clean(a) }
+        if let a = Fetcher.firstGroup(html, "href=[\"']/author/[^\"']*[\"'][^>]*>([^<]{1,40})</a>") { n.author = Fetcher.clean(a) }
         var blurb = novel.blurb
         if let b = Fetcher.firstGroup(html, "(?:简介|簡介|内容简介)[：:]?</[^>]+>\\s*(?:<[^>]+>\\s*)*([^<]{20,400})") { blurb = Fetcher.clean(b) }
-        if blurb.isEmpty, let b = Fetcher.firstGroup(html, "<div[^>]*class=\"[^\"]*intro[^\"]*\"[^>]*>(.*?)</div>") { blurb = Fetcher.clean(Fetcher.stripTags(b)) }
+        if blurb.isEmpty, let b = Fetcher.firstGroup(html, "<div[^>]*class=[\"'][^\"']*intro[^\"']*[\"'][^>]*>(.*?)</div>") { blurb = Fetcher.clean(Fetcher.stripTags(b)) }
 
         let slug = slugOf(novel.url)
         var chapters: [ChapterInfo] = []
@@ -72,17 +72,29 @@ final class Source88Shuba: NovelSource {
             let url = "\(base)/index/\(slug)/\(pageIdx)/"
             let page = (try? await Fetcher.getString(url, referer: novel.url)) ?? ""
             guard !page.isEmpty else { break }
-            for (href, title) in Fetcher.matches(page, "<a[^>]+href=\"/\(slug)/([a-z0-9]+\\.html)\"[^>]*>([^<]+)</a>") {
+            for (href, title) in Fetcher.matches(page, "<a[^>]+href=[\"'](?:https?://[^\"']+)?/\(slug)/([a-z0-9]+\\.html)[\"'][^>]*>(.*?)</a>") {
+                let cleanTitle = Fetcher.clean(Fetcher.stripTags(title))
+                guard !cleanTitle.isEmpty else { continue }
                 let full = "\(base)/\(slug)/\(href)"
                 guard !seen.contains(full) else { continue }
                 seen.insert(full)
-                chapters.append(ChapterInfo(idx: 0, title: Fetcher.clean(title), url: full))
+                chapters.append(ChapterInfo(idx: 0, title: cleanTitle, url: full))
             }
-            for p in Fetcher.matches(page, "href=\"/index/\(slug)/(\\d+)/\"").map({ $0.0 }) {
+            for p in Fetcher.matches(page, "href=[\"']/index/\(slug)/(\\d+)/[\"']").map({ $0.0 }) {
                 if let v = Int(p), v > maxPage { maxPage = v }
             }
             if pageIdx == 1 && maxPage == 1 { break }
             pageIdx += 1
+        }
+        if chapters.isEmpty {
+            for (href, title) in Fetcher.matches(html, "<a[^>]+href=[\"'](?:https?://[^\"']+)?/\(slug)/([a-z0-9]+\\.html)[\"'][^>]*>(.*?)</a>") {
+                let cleanTitle = Fetcher.clean(Fetcher.stripTags(title))
+                guard !cleanTitle.isEmpty else { continue }
+                let full = "\(base)/\(slug)/\(href)"
+                guard !seen.contains(full) else { continue }
+                seen.insert(full)
+                chapters.append(ChapterInfo(idx: 0, title: cleanTitle, url: full))
+            }
         }
         chapters = Sites.sortChapters(chapters)
         for (i, _) in chapters.enumerated() { chapters[i].idx = i }
@@ -104,6 +116,9 @@ final class Source88Shuba: NovelSource {
                 if t.isEmpty || t.contains("请退出浏览器阅读模式") { continue }
                 paras.append(t)
             }
+        }
+        if paras.isEmpty, let body = Fetcher.firstGroup(html, "<div[^>]*id=[\"']content[\"'][^>]*>(.*?)</div>") {
+            paras = Fetcher.stripTags(body).split(separator: "\n").map { Fetcher.clean(String($0)) }.filter { !$0.isEmpty }
         }
         guard !paras.isEmpty else { throw SourceError.badResponse("No chapter text found") }
         return ChapterText(title: title, paragraphs: paras)
@@ -143,13 +158,14 @@ final class SourceUukan: NovelSource {
     private func parseBoxes(_ html: String) -> [Novel] {
         var out: [Novel] = []
         for block in html.components(separatedBy: "bookbox").dropFirst() {
-            guard let link = Fetcher.firstGroup(block, "href=\"([^\"]*/book/\\d+/)\"") else { continue }
+            guard let rawLink = Fetcher.firstGroup(block, "href=[\"']([^\"']*/book/\\d+/?)[\"']") else { continue }
+            let link = rawLink.hasPrefix("http") ? rawLink : base + (rawLink.hasPrefix("/") ? rawLink : "/" + rawLink)
             var title = ""
-            if let nm = Fetcher.firstGroup(block, "class=\"bookname\"[^>]*>\\s*<a[^>]*>([^<]+)</a>") { title = Fetcher.clean(nm) }
-            else if let t = Fetcher.firstGroup(block, "<a[^>]*href=\"[^\"]*/book/\\d+/\"[^>]*>([^<]{1,60})</a>") { title = Fetcher.clean(t) }
+            if let nm = Fetcher.firstGroup(block, "class=[\"']bookname[\"'][^>]*>\\s*<a[^>]*>(.*?)</a>") { title = Fetcher.clean(Fetcher.stripTags(nm)) }
+            else if let t = Fetcher.firstGroup(block, "<a[^>]*href=[\"'][^\"']*/book/\\d+/?[\"'][^>]*>(.*?)</a>") { title = Fetcher.clean(Fetcher.stripTags(t)) }
             guard !title.isEmpty else { continue }
             let author = Fetcher.firstGroup(block, "作者[:：]\\s*</span>\\s*([^<\\s]{1,30})").map(Fetcher.clean) ?? ""
-            let latest = Fetcher.firstGroup(block, "更新到：</span>\\s*<a[^>]*>([^<]+)</a>").map(Fetcher.clean) ?? ""
+            let latest = Fetcher.firstGroup(block, "更新到：</span>\\s*<a[^>]*>(.*?)</a>").map { Fetcher.clean(Fetcher.stripTags($0)) } ?? ""
             let blurb = Fetcher.firstGroup(block, "简介：</span>([^<]+)").map(Fetcher.clean) ?? ""
             if out.contains(where: { $0.url == link }) { continue }
             out.append(Novel(source: id, url: link, title: title, author: author, blurb: String(blurb.prefix(200)), latest: latest))
@@ -164,12 +180,19 @@ final class SourceUukan: NovelSource {
         if let a = Fetcher.firstGroup(html, "作者[:：]\\s*</[^>]+>\\s*(?:<[^>]+>)?([^<\\s]{1,30})") { n.author = Fetcher.clean(a) }
         var blurb = novel.blurb
         if let b = Fetcher.firstGroup(html, "(?:简介|簡介)[：:]?</[^>]+>\\s*(?:<[^>]+>\\s*)*([^<]{20,500})") { blurb = Fetcher.clean(b) }
+        let bID = bookID(novel.url)
         var chapters: [ChapterInfo] = []
         var seen = Set<String>()
-        for (href, title) in Fetcher.matches(html, "<a[^>]+href=\"(/\(bookID(novel.url))/\\d+\\.html)\"[^>]*>([^<]+)</a>") {
-            guard !seen.contains(href) else { continue }
-            seen.insert(href)
-            chapters.append(ChapterInfo(idx: 0, title: Fetcher.clean(title), url: base + href))
+        let pattern = bID.isEmpty
+            ? "<a[^>]+href=[\"']((?:https?://[^\"']+)?/book/\\d+/\\d+\\.html)[\"'][^>]*>(.*?)</a>"
+            : "<a[^>]+href=[\"']((?:https?://[^\"']+)?/book/\(bID)/\\d+\\.html)[\"'][^>]*>(.*?)</a>"
+        for (href, title) in Fetcher.matches(html, pattern) {
+            let full = href.hasPrefix("http") ? href : base + href
+            guard !seen.contains(full) else { continue }
+            seen.insert(full)
+            let cleanTitle = Fetcher.clean(Fetcher.stripTags(title))
+            guard !cleanTitle.isEmpty else { continue }
+            chapters.append(ChapterInfo(idx: 0, title: cleanTitle, url: full))
         }
         for (i, _) in chapters.enumerated() { chapters[i].idx = i }
         return NovelDetail(novel: n, blurb: blurb, chapters: chapters)
@@ -178,15 +201,12 @@ final class SourceUukan: NovelSource {
     func chapterText(_ chapter: ChapterInfo, bookURL: String) async throws -> ChapterText {
         let html = try await Fetcher.getString(chapter.url, referer: bookURL)
         let title = Fetcher.clean(Fetcher.firstGroup(html, "<h1[^>]*>(.*?)</h1>") ?? chapter.title)
-        guard let body = Fetcher.firstGroup(html, "class=\"readcotent[^\"]*\"[^>]*>(.*?)</div>") else {
+        guard let body = Fetcher.firstGroup(html, "class=[\"']readcotent[^\"']*[\"'][^>]*>(.*?)</div>") else {
             throw SourceError.badResponse("No chapter text found")
         }
-        let paras = body
-            .replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: [.regularExpression, .caseInsensitive])
-            .replacingOccurrences(of: "<p[^>]*>", with: "\n", options: [.regularExpression, .caseInsensitive])
-            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        let paras = Fetcher.stripTags(body)
             .split(separator: "\n")
-            .map { Fetcher.clean(Fetcher.unescape(String($0))) }
+            .map { Fetcher.clean(String($0)) }
             .filter { !$0.isEmpty }
         guard !paras.isEmpty else { throw SourceError.badResponse("No chapter text found") }
         return ChapterText(title: title, paragraphs: paras)
@@ -223,11 +243,12 @@ final class SourceKanunu: NovelSource {
             : cat.path
         let html = try await Fetcher.getString(base + path, referer: base + "/")
         var out: [Novel] = []
-        for (href, title) in Fetcher.matches(html, "<a[^>]+href=\"(/book\\d*/[^\"]+/?|/book/[^\"]+/?)[\"'][^>]*>([^<]{2,60})</a>") {
+        for (href, title) in Fetcher.matches(html, "<a[^>]+href=[\"'](/book\\d*/[^\"']+/?|/book/[^\"']+/?)[\"'][^>]*>([^<]{2,60})</a>") {
             let t = Fetcher.clean(title)
             guard t.count >= 2 else { continue }
-            if out.contains(where: { $0.url == base + href }) { continue }
-            out.append(Novel(source: id, url: base + href, title: t, author: "", blurb: "", latest: ""))
+            let full = base + href
+            if out.contains(where: { $0.url == full }) { continue }
+            out.append(Novel(source: id, url: full, title: t, author: "", blurb: "", latest: ""))
         }
         return out
     }
@@ -239,12 +260,13 @@ final class SourceKanunu: NovelSource {
         var n = novel
         n.title = Fetcher.clean(Fetcher.firstGroup(html, "<h1[^>]*>(.*?)</h1>")
             ?? Fetcher.firstGroup(html, "<title>(.*?)</title>")?.components(separatedBy: "_").first ?? novel.title)
-        if let a = Fetcher.firstGroup(html, "href=\"/zj/\\d+\\.html\"[^>]*>([^<]+?)作品集</a>") { n.author = Fetcher.clean(a) }
+        if let a = Fetcher.firstGroup(html, "href=[\"']/zj/\\d+\\.html[\"'][^>]*>([^<]+?)作品集</a>") { n.author = Fetcher.clean(a) }
         let bookBase = novel.url.hasSuffix("/") ? novel.url : novel.url + "/"
         var chapters: [ChapterInfo] = []
         var seen = Set<String>()
-        for (href, title) in Fetcher.matches(html, "<a[^>]+href=\"((?:\\d+)[a-z]?\\.html)\"[^>]*>([^<]{1,60})</a>") {
-            let full = URL(string: bookBase)!.appendingPathComponent(href).absoluteString
+        for (href, title) in Fetcher.matches(html, "<a[^>]+href=[\"']((?:\\d+)[a-z]?\\.html)[\"'][^>]*>([^<]{1,60})</a>") {
+            guard let baseURL = URL(string: bookBase) else { continue }
+            let full = baseURL.appendingPathComponent(href).absoluteString
             guard !seen.contains(full) else { continue }
             seen.insert(full)
             chapters.append(ChapterInfo(idx: 0, title: Fetcher.clean(title), url: full))
@@ -262,12 +284,9 @@ final class SourceKanunu: NovelSource {
             raw = Fetcher.firstGroup(html, "<body[^>]*>(.*?)</body>")
         }
         guard let body = raw else { throw SourceError.badResponse("No chapter text found") }
-        var cleaned = body
-            .replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: [.regularExpression, .caseInsensitive])
-            .replacingOccurrences(of: "</p>", with: "\n", options: .caseInsensitive)
-        cleaned = Fetcher.stripTags(cleaned)
-        let paras = cleaned.split(separator: "\n")
-            .map { Fetcher.clean(Fetcher.unescape(String($0))) }
+        let paras = Fetcher.stripTags(body)
+            .split(separator: "\n")
+            .map { Fetcher.clean(String($0)) }
             .filter { !$0.isEmpty && $0.count > 1 }
             .filter { !$0.contains("努努书坊") && !$0.contains("版权所有") }
         guard !paras.isEmpty else { throw SourceError.badResponse("No chapter text found") }
