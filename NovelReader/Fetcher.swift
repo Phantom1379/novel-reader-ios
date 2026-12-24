@@ -118,7 +118,7 @@ enum Fetcher {
     }
 
     static func clean(_ s: String) -> String {
-        s.replacingOccurrences(of: "[\u{00A0}\u{2003}\u{2002}\t ]+", with: " ", options: .regularExpression)
+        s.replacingOccurrences(of: "[\u{00A0}\u{2003}\u{2002}\\t ]+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
