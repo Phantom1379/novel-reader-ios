@@ -67,17 +67,32 @@ enum Fetcher {
     static func unescape(_ s: String) -> String {
         var t = s
         let map: [String: String] = ["&nbsp;": "\u{00A0}", "&amp;": "&", "&lt;": "<", "&gt;": ">",
-                                     "&quot;": "\"", "&#39;": "'", "&emsp;": "\u{2003}", "&ensp;": "\u{2002}",
+                                     "&quot;": "\"",
+                                     "&emsp;": "\u{2003}", "&ensp;": "\u{2002}",
                                      "&mdash;": "\u{2014}", "&hellip;": "\u{2026}", "&middot;": "\u{00B7}",
                                      "&ldquo;": "\u{201C}", "&rdquo;": "\u{201D}", "&rsquo;": "\u{2019}", "&lsquo;": "\u{2018}"]
         for (k, v) in map { t = t.replacingOccurrences(of: k, with: v) }
-        t = t.replacingOccurrences(of: "#(\\d+);", with: { m in
-            String(describing: UnicodeScalar(Int(m[1] ?? "0") ?? 0))
-        }, options: .regularExpression)
-        t = t.replacingOccurrences(of: "#x([0-9a-fA-F]+);", with: { m in
-            guard let v = UInt32(m[1] ?? "0", radix: 16), let sc = UnicodeScalar(v) else { return m[0] ?? "" }
-            return String(sc)
-        }, options: .regularExpression)
+        // Numeric entities (&#39; and &#x27;) walked manually: the regex-replacement
+        // overload that takes a closure does not exist on String.
+        if let r = try? NSRegularExpression(pattern: "&#(x[0-9a-fA-F]+|[0-9]+);") {
+            let ns = t as NSString
+            var out = ""
+            var last = 0
+            for m in r.matches(in: t, range: NSRange(location: 0, length: ns.length)) {
+                let g = ns.substring(with: m.range(at: 1))
+                var ch = ""
+                if let v = UInt32(g.hasPrefix("x") || g.hasPrefix("X") ? String(g.dropFirst()) : g, radix: g.hasPrefix("x") || g.hasPrefix("X") ? 16 : 10),
+                   let sc = UnicodeScalar(v) {
+                    ch = String(sc)
+                }
+                out += ns.substring(with: NSRange(location: last, length: m.range.location - last)) + ch
+                last = m.range.location + m.range.length
+            }
+            if last > 0 {
+                out += ns.substring(from: last)
+                t = out
+            }
+        }
         return t
     }
 
