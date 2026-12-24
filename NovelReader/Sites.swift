@@ -80,7 +80,7 @@ final class Source88Shuba: NovelSource {
                 seen.insert(full)
                 chapters.append(ChapterInfo(idx: 0, title: cleanTitle, url: full))
             }
-            for p in Fetcher.matches(page, "href=[\"']/index/\(slug)/(\\d+)/[\""]").map({ $0.0 }) {
+            for p in Fetcher.matches(page, "href=[\"']/index/\(slug)/(\\d+)/[\"']").map({ $0.0 }) {
                 if let v = Int(p), v > maxPage { maxPage = v }
             }
             if pageIdx == 1 && maxPage == 1 { break }
