@@ -3,7 +3,6 @@ name: Build IPA
 # Translation runs online via the Gemini API, so there is no third-party
 # native code to compile: just xcodegen + xcodebuild, a few minutes.
 # IPA attached to the run's artifacts and Releases.
-# 2026-12-24: re-run attempt after runner-pool cancellations (builds 15 and 16).
 
 on:
   push:
@@ -15,23 +14,23 @@ permissions:
 
 jobs:
   build:
-    # Xcode 27.1 stack: iOS 27.1 SDK builds the app edge to edge on the iPhone Duo
-    # inner display, and its split views and sheets adapt to the fold on their own.
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
 
       - name: Generate app icon
         run: |
-          if python3 -c "import PIL" 2>/dev/null; then
-            python3 icon_gen.py
-          else
-            python3 -m pip install --quiet --break-system-packages pillow 2>/dev/null || python3 -m pip install --quiet pillow || python3 -m pip install --quiet --user pillow
+          if [ -f icon_gen.py ]; then
             if python3 -c "import PIL" 2>/dev/null; then
               python3 icon_gen.py
             else
-              echo "Pillow unavailable, using stdlib fallback icon"
-              python3 icon_fallback.py
+              python3 -m pip install --quiet --break-system-packages pillow 2>/dev/null || python3 -m pip install --quiet pillow || python3 -m pip install --quiet --user pillow
+              if python3 -c "import PIL" 2>/dev/null; then
+                python3 icon_gen.py
+              else
+                echo "Pillow unavailable, using stdlib fallback icon"
+                python3 icon_fallback.py
+              fi
             fi
           fi
 
