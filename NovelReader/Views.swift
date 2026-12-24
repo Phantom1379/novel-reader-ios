@@ -17,29 +17,29 @@ final class ReaderSession: ObservableObject {
 
     func cancel() { task?.cancel() }
 
-    func open(novel: Novel, idx: Int, settings: AppSettings, library: LibraryStore, llama: LlamaService) {
+    func open(novel: Novel, idx: Int, settings: AppSettings, library: LibraryStore) {
         self.novel = novel
         self.chapterIdx = idx
         task?.cancel()
-        task = Task { await load(settings: settings, library: library, llama: llama) }
+        task = Task { await load(settings: settings, library: library) }
     }
 
-    func load(settings: AppSettings, library: LibraryStore, llama: LlamaService) async {
+    func load(settings: AppSettings, library: LibraryStore) async {
         busy = true; error = nil; original = nil; translated = []; done = 0; total = 0
         do {
             if detail == nil || detail?.novel.id != novel.id {
-                state = "Loading chapter list\u{2026}"
+                state = "Loading chapter list…"
                 let src = Sites.byID(novel.source)
                 detail = try await src?.detail(of: novel)
             }
             guard let detail, chapterIdx < detail.chapters.count else { throw SourceError.badResponse("No chapter") }
             let chapter = detail.chapters[chapterIdx]
             library.recordProgress(novel: novel, idx: chapterIdx, title: chapter.title)
-            state = "Fetching chapter\u{2026}"
+            state = "Fetching chapter…"
             let text = try await Sites.byID(novel.source)?.chapterText(chapter, bookURL: novel.url)
             original = text
             // cached translation?
-            let engine = Translator.engine(settings: settings)
+            let engine = Translator.engine
             let key = TranslationCache.key(novel: novel, chapter: chapter, engine: engine)
             if let cached = TranslationCache.load(key) {
                 translated = cached; total = cached.count; done = cached.count; state = ""
@@ -50,7 +50,7 @@ final class ReaderSession: ObservableObject {
                 transBusy = true
                 let novelID = novel
                 let res = try await Translator.translate(paragraphs: text?.paragraphs ?? [], novel: novelID,
-                                                         settings: settings, llama: llama) { [weak self] n, partial in
+                                                         settings: settings) { [weak self] n, partial in
                     Task { @MainActor in
                         self?.done = n
                         self?.translated = partial
@@ -70,11 +70,11 @@ final class ReaderSession: ObservableObject {
         busy = false; transBusy = false
     }
 
-    func go(_ delta: Int, settings: AppSettings, library: LibraryStore, llama: LlamaService) {
+    func go(_ delta: Int, settings: AppSettings, library: LibraryStore) {
         guard let d = detail else { return }
         let next = chapterIdx + delta
         guard next >= 0, next < d.chapters.count else { return }
-        open(novel: novel, idx: next, settings: settings, library: library, llama: llama)
+        open(novel: novel, idx: next, settings: settings, library: library)
     }
 }
 
@@ -82,8 +82,6 @@ struct RootView: View {
     @Environment(\.horizontalSizeClass) var hSize
     @StateObject private var library = LibraryStore()
     @StateObject private var settings = AppSettings()
-    @StateObject private var llama = LlamaService()
-    @StateObject private var models = DeviceModelStore()
     @State private var section: Section = .browse
     @State private var reading: (Novel, Int)?
 
@@ -105,20 +103,20 @@ struct RootView: View {
                 }
             } else {
                 TabView(selection: $section) {
-                    LibraryView(library: library, onOpen: open)
+                    LibraryView(library: library) { n, i in reading = (n, i) }
                         .tabItem { Label("Library", systemImage: "books.vertical") }.tag(Section.library)
-                    BrowseView(library: library, onOpen: open)
+                    BrowseView(library: library) { n, i in reading = (n, i) }
                         .tabItem { Label("Browse", systemImage: "globe.asia.australia") }.tag(Section.browse)
-                    SearchView(library: library, onOpen: open)
+                    SearchView(library: library) { n, i in reading = (n, i) }
                         .tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(Section.search)
-                    SettingsView(settings: settings, models: models, llama: llama)
+                    SettingsView(settings: settings)
                         .tabItem { Label("Settings", systemImage: "gearshape") }.tag(Section.settings)
                 }
             }
         }
         .sheet(item: sheetBinding) { pair in
             ReaderView(novel: pair.0, startIdx: pair.1, library: library, settings: settings,
-                       llama: llama, onClose: { reading = nil })
+                       onClose: { sheetBinding = nil })
         }
     }
 
@@ -126,14 +124,12 @@ struct RootView: View {
         Binding(get: { reading }, set: { reading = $0 })
     }
 
-    private func open(_ n: Novel, _ i: Int) { reading = (n, i) }
-
     @ViewBuilder private var detailView: some View {
         switch section {
-        case .library: LibraryView(library: library, onOpen: open)
-        case .browse: BrowseView(library: library, onOpen: open)
-        case .search: SearchView(library: library, onOpen: open)
-        case .settings: SettingsView(settings: settings, models: models, llama: llama)
+        case .library: LibraryView(library: library) { n, i in reading = (n, i) }
+        case .browse: BrowseView(library: library) { n, i in reading = (n, i) }
+        case .search: SearchView(library: library) { n, i in reading = (n, i) }
+        case .settings: SettingsView(settings: settings)
         }
     }
 }
@@ -150,7 +146,7 @@ struct LibraryView: View {
         NavigationStack {
             List {
                 if library.entries.isEmpty {
-                    Text("Nothing saved yet. Browse or search and tap the star to add a novel.")
+                    Text("Nothing saved yet. Browse or search and tap ★ to add a novel.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(library.entries) { e in
@@ -167,8 +163,7 @@ struct LibraryView: View {
                     }
                 }
                 .onDelete { idx in
-                    library.entries.remove(atOffsets: idx)
-                    library.save()
+                    if !idx.isEmpty { library.entries.remove(atOffsets: idx); library.save() }
                 }
             }
             .navigationTitle("Library")
@@ -227,7 +222,7 @@ struct BrowseView: View {
                 }
 
                 if let src, !src.supportsSearch {
-                    Text("\(src.name) has no open search. Use the Search tab for UU\u{770B}书, or browse here.")
+                    Text("\(src.name) has no open search. Use the Search tab for UU看书, or browse here.")
                         .font(.caption2).foregroundStyle(.secondary).padding(.horizontal)
                 }
 
@@ -239,35 +234,39 @@ struct BrowseView: View {
                         Button {
                             page += 1; load()
                         } label: {
-                            HStack { Spacer(); Text(loading ? "Loading\u{2026}" : "Load more"); Spacer() }
+                            HStack { Spacer(); Text(loading ? "Loading…" : "Load more"); Spacer() }
                         }
                     }
                 }
                 .listStyle(.plain)
-                .refreshable { page = 1; novels = []; await load() }
+                .refreshable { page = 1; novels = []; load() }
             }
             .navigationTitle("Browse")
-            .task(id: sourceID + "#" + String(catIdx)) { if novels.isEmpty { await load() } }
+            .task(id: sourceID + "#" + String(catIdx)) { if novels.isEmpty { load() } }
             .overlay {
-                if novels.isEmpty && loading { ProgressView("Loading\u{2026}") }
+                if novels.isEmpty && loading { ProgressView("Loading…") }
                 else if let error, novels.isEmpty { Text(error).foregroundStyle(.secondary).padding() }
             }
         }
     }
 
-    private func load() async {
+    private func load() {
         loading = true; error = nil
-        do {
-            let src = Sites.byID(sourceID)
-            let cat = src?.categories.indices.contains(catIdx) == true ? src!.categories[catIdx] : nil
-            let batch = try await src?.browse(category: cat, page: page) ?? []
-            if page == 1 { novels = batch } else {
-                let have = Set(novels.map(\.url))
-                novels += batch.filter { !have.contains($0.url) }
+        Task {
+            do {
+                let src = Sites.byID(sourceID)
+                let cat = src?.categories.indices.contains(catIdx) == true ? src!.categories[catIdx] : nil
+                let batch = try await src?.browse(category: cat, page: page) ?? []
+                await MainActor.run {
+                    if page == 1 { novels = batch } else {
+                        let have = Set(novels.map(\.url))
+                        novels += batch.filter { !have.contains($0.url) }
+                    }
+                    loading = false
+                }
+            } catch {
+                await MainActor.run { self.error = error.localizedDescription; loading = false }
             }
-            loading = false
-        } catch {
-            self.error = error.localizedDescription; loading = false
         }
     }
 }
@@ -300,8 +299,11 @@ struct NovelRow: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
-            let idx = library.entry(for: novel)?.lastChapterIdx ?? 0
-            onOpen(novel, idx)
+            Task {
+                // open at saved position when bookmarked, else chapter 0
+                let idx = library.entry(for: novel)?.lastChapterIdx ?? 0
+                onOpen(novel, idx)
+            }
         }
     }
 }
@@ -321,7 +323,7 @@ struct SearchView: View {
             VStack(spacing: 8) {
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Search novels (UU\u{770B}书)", text: $query)
+                    TextField("Search novels (UU看书)", text: $query)
                         .submitLabel(.search)
                         .onSubmit(run)
                     if !query.isEmpty { Button("Clear") { query = ""; results = [] } }
@@ -354,6 +356,73 @@ struct SearchView: View {
     }
 }
 
+// MARK: - Detail
+
+struct NovelDetailView: View {
+    let novel: Novel
+    @ObservedObject var library: LibraryStore
+    var onOpen: (Novel, Int) -> Void
+    @State private var detail: NovelDetail?
+    @State private var loading = false
+    @State private var error: String?
+
+    var body: some View {
+        List {
+            if let detail {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(detail.novel.title).font(.title3.bold())
+                        if !detail.novel.author.isEmpty { Text(detail.novel.author).foregroundStyle(.secondary) }
+                        if !detail.blurb.isEmpty { Text(detail.blurb).font(.footnote).foregroundStyle(.secondary) }
+                    }
+                    HStack {
+                        Button {
+                            let idx = library.entry(for: novel)?.lastChapterIdx ?? 0
+                            onOpen(novel, idx)
+                        } label: {
+                            Label(library.entry(for: novel)?.lastChapterTitle.isEmpty == false ? "Continue" : "Start reading",
+                                  systemImage: "book")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button {
+                            library.toggle(novel)
+                        } label: {
+                            Label(library.isBookmarked(novel) ? "Saved" : "Save",
+                                  systemImage: library.isBookmarked(novel) ? "star.fill" : "star")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    Text("\(detail.chapters.count) chapters").font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Chapters") {
+                    ForEach(detail.chapters) { ch in
+                        Button {
+                            onOpen(novel, ch.idx)
+                        } label: {
+                            Text(ch.title).foregroundStyle(.primary).font(.subheadline)
+                        }
+                    }
+                }
+            } else if loading {
+                HStack { Spacer(); ProgressView(); Spacer() }
+            } else if let error {
+                Text(error).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle(novel.title)
+        .task {
+            guard detail == nil, !loading else { return }
+            loading = true; error = nil
+            do {
+                detail = try await Sites.byID(novel.source)?.detail(of: novel)
+            } catch {
+                self.error = error.localizedDescription
+            }
+            loading = false
+        }
+    }
+}
+
 // MARK: - Reader
 
 struct ReaderView: View {
@@ -361,7 +430,6 @@ struct ReaderView: View {
     let startIdx: Int
     @ObservedObject var library: LibraryStore
     @ObservedObject var settings: AppSettings
-    var llama: LlamaService
     var onClose: () -> Void
     @StateObject private var session = ReaderSession()
     @Environment(\.horizontalSizeClass) var hSize
@@ -394,7 +462,7 @@ struct ReaderView: View {
             }
             .onAppear {
                 if session.original == nil && session.detail == nil {
-                    session.open(novel: novel, idx: startIdx, settings: settings, library: library, llama: llama)
+                    session.open(novel: novel, idx: startIdx, settings: settings, library: library)
                 }
             }
         }
@@ -404,9 +472,9 @@ struct ReaderView: View {
         List {
             ForEach(session.detail?.chapters ?? []) { ch in
                 Button {
-                    session.open(novel: novel, idx: ch.idx, settings: settings, library: library, llama: llama)
+                    session.open(novel: novel, idx: ch.idx, settings: settings, library: library)
                 } label: {
-                    Text(ch.idx == session.chapterIdx ? "\u{25B6} " + ch.title : ch.title)
+                    Text(ch.idx == session.chapterIdx ? "▶ " + ch.title : ch.title)
                         .font(.caption)
                         .foregroundStyle(ch.idx == session.chapterIdx ? .primary : .secondary)
                 }
@@ -422,7 +490,7 @@ struct ReaderView: View {
                     if let err = session.error {
                         Text(err).foregroundStyle(.red).font(.footnote)
                         Button("Retry") {
-                            session.open(novel: novel, idx: session.chapterIdx, settings: settings, library: library, llama: llama)
+                            session.open(novel: novel, idx: session.chapterIdx, settings: settings, library: library)
                         }
                     }
                     if !session.state.isEmpty {
@@ -439,10 +507,10 @@ struct ReaderView: View {
                     }
                     if session.original != nil && !session.transBusy {
                         HStack {
-                            Button("\u{2190} Prev") { session.go(-1, settings: settings, library: library, llama: llama) }
+                            Button("⟵ Prev") { session.go(-1, settings: settings, library: library) }
                                 .buttonStyle(.bordered)
                             Spacer()
-                            Button("Next \u{2192}") { session.go(1, settings: settings, library: library, llama: llama) }
+                            Button("Next ⟶") { session.go(1, settings: settings, library: library) }
                                 .buttonStyle(.borderedProminent)
                         }
                         .padding(.top, 24)
@@ -457,14 +525,12 @@ struct ReaderView: View {
     }
 
     private func display(i: Int, original: String) -> String {
-        if !settings.showOriginal,
-           session.translated.indices.contains(i), !session.translated[i].isEmpty {
+        if !settings.showOriginal, session.translated.indices.contains(i), !session.translated[i].isEmpty {
             return session.translated[i]
         }
-        if settings.showOriginal {
-            return original
+        if !settings.showOriginal, session.transBusy || session.busy {
+            return session.translated.indices.contains(i) && !session.translated[i].isEmpty ? session.translated[i] : original
         }
-        // while translating, paragraphs ahead of the translator show the original
         return original
     }
 }
@@ -473,54 +539,15 @@ struct ReaderView: View {
 
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
-    @ObservedObject var models: DeviceModelStore
-    var llama: LlamaService
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Translation engine") {
-                    Picker("Engine", selection: $settings.enginePrefersGemini) {
-                        Text("Gemini (needs API key)").tag(true)
-                        Text("On-device model").tag(false)
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: settings.enginePrefersGemini) { _ in settings.save() }
-                    if settings.enginePrefersGemini {
-                        SecureField("Gemini API key (free from aistudio.google.com)", text: $settings.geminiKey)
-                            .onChange(of: settings.geminiKey) { _ in settings.save() }
-                        Text("The free tier of the Gemini API is enough for whole novels. Get a key at aistudio.google.com/apikey.")
-                            .font(.caption2).foregroundStyle(.secondary)
-                    } else {
-                        Text("Pick a model to download, then it translates offline. Qwen 2.5 3B reads Chinese best.")
-                            .font(.caption2).foregroundStyle(.secondary)
-                        ForEach(DeviceModelStore.models) { m in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(m.name).font(.subheadline)
-                                    Text(m.note).font(.caption2).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if models.isDownloaded(m) {
-                                    Button("Use") {
-                                        settings.deviceModelName = m.id
-                                        settings.deviceModelPath = DeviceModelStore.modelsDir().appendingPathComponent(m.id + ".gguf").path
-                                        settings.save()
-                                        try? llama.load(path: settings.deviceModelPath)
-                                    }
-                                    .buttonStyle(.bordered)
-                                } else if let p = models.progress[m.id] {
-                                    ProgressView(value: p)
-                                } else {
-                                    Button("Download") { models.start(m) }
-                                        .buttonStyle(.bordered)
-                                }
-                            }
-                        }
-                        if !settings.deviceModelName.isEmpty {
-                            Text("Active model: \(settings.deviceModelName)").font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
+                Section("Translation") {
+                    SecureField("Gemini API key (free from aistudio.google.com)", text: $settings.geminiKey)
+                        .onChange(of: settings.geminiKey) { _ in settings.save() }
+                    Text("Chapters are translated online with Google's Gemini (gemini-2.5-flash). The free tier of the Gemini API is enough for whole novels. Get a key at aistudio.google.com/apikey.")
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
                 Section("Reading") {
                     HStack { Text("Font size"); Slider(value: $settings.fontSize, in: 13...30, step: 1) }
@@ -532,7 +559,7 @@ struct SettingsView: View {
                     Button("Clear translation cache") { TranslationCache.clearAll() }
                 }
                 Section("About") {
-                    Text("Sources: \u{516B}\u{516B}书吧 (88shuba.com), UU\u{770B}书 (uukanshu.cc), 努努书坊 (kanunu8.com). Translations are machine-made and cached on this device only.")
+                    Text("Sources: 八八书吧 (88shuba.com), UU看书 (uukanshu.cc), 努努书坊 (kanunu8.com). Translations are machine-made and cached on this device only.")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
