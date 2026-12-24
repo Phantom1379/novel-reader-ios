@@ -81,12 +81,9 @@ final class LibraryStore: ObservableObject {
 
 @MainActor
 final class AppSettings: ObservableObject {
-    @Published var enginePrefersGemini: Bool = true
     @Published var geminiKey: String = ""
     @Published var fontSize: Double = 19
     @Published var showOriginal: Bool = false
-    @Published var deviceModelPath: String = ""
-    @Published var deviceModelName: String = ""
 
     private static var fileURL: URL {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -96,26 +93,18 @@ final class AppSettings: ObservableObject {
     init() {
         if let data = try? Data(contentsOf: Self.fileURL),
            let d = try? JSONDecoder().decode([String: String].self, from: data) {
-            enginePrefersGemini = d["engine"] == "gemini"
             geminiKey = d["geminiKey"] ?? ""
             fontSize = Double(d["fontSize"] ?? "19") ?? 19
             showOriginal = d["showOriginal"] == "1"
-            deviceModelPath = d["modelPath"] ?? ""
-            deviceModelName = d["modelName"] ?? ""
         }
     }
 
     func save() {
-        let d: [String: String] = ["engine": enginePrefersGemini ? "gemini" : "device",
-                                   "geminiKey": geminiKey,
+        let d: [String: String] = ["geminiKey": geminiKey,
                                    "fontSize": String(fontSize),
-                                   "showOriginal": showOriginal ? "1" : "0",
-                                   "modelPath": deviceModelPath,
-                                   "modelName": deviceModelName]
+                                   "showOriginal": showOriginal ? "1" : "0"]
         if let data = try? JSONEncoder().encode(d) { try? data.write(to: Self.fileURL) }
     }
-
-    var usesGemini: Bool { enginePrefersGemini && !geminiKey.isEmpty }
 }
 
 enum TranslationCache {

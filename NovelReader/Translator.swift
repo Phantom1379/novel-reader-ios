@@ -10,32 +10,24 @@ enum Translator {
     Output ONLY the translation, no notes, no preamble.
     """
 
-    // Choose engine: Gemini when a key is set, on-device otherwise.
-    static func engine(settings: AppSettings) -> String {
-        settings.usesGemini ? "gemini" : "device"
-    }
+    static let engine = "gemini"
 
-    // Translate a batch of paragraphs; returns same count (best effort).
+    // Translate a batch of paragraphs via the Gemini API (online); returns same count (best effort).
     static func translate(paragraphs: [String], novel: Novel, settings: AppSettings,
-                          llama: LlamaService, progress: @escaping (Int, [String]) -> Void) async throws -> [String] {
+                          progress: @escaping (Int, [String]) -> Void) async throws -> [String] {
+        guard !settings.geminiKey.isEmpty else {
+            throw SourceError.badResponse("No Gemini API key. Add one in Settings.")
+        }
         var out = Array(repeating: "", count: paragraphs.count)
-        if settings.usesGemini {
-            // Batch ~5 paragraphs per request, sequential to be kind to the free tier.
-            var i = 0
-            while i < paragraphs.count {
-                let end = min(i + 5, paragraphs.count)
-                let chunk = Array(paragraphs[i..<end])
-                let done = try await gemini(chunk)
-                for (k, p) in done.enumerated() where i + k < paragraphs.count { out[i + k] = p }
-                progress(min(end, paragraphs.count), out)
-                i = end
-            }
-        } else {
-            for (j, p) in paragraphs.enumerated() {
-                let translated = try llama.translate(system: systemPrompt, user: p, maxTokens: 1400)
-                out[j] = cleanOne(translated)
-                progress(j + 1, out)
-            }
+        // Batch ~5 paragraphs per request, sequential to be kind to the free tier.
+        var i = 0
+        while i < paragraphs.count {
+            let end = min(i + 5, paragraphs.count)
+            let chunk = Array(paragraphs[i..<end])
+            let done = try await gemini(chunk, key: settings.geminiKey)
+            for (k, p) in done.enumerated() where i + k < paragraphs.count { out[i + k] = p }
+            progress(min(end, paragraphs.count), out)
+            i = end
         }
         for (j, p) in out.enumerated() where p.isEmpty { out[j] = "[untranslated]" }
         return out
@@ -46,9 +38,7 @@ enum Translator {
     }
 
     // MARK: Gemini REST
-    private static func gemini(_ paras: [String]) async throws -> [String] {
-        let key = try? AppSettings.loadKey()
-        guard let key, !key.isEmpty else { throw SourceError.badResponse("No Gemini API key set (Settings > Translation engine)") }
+    private static func gemini(_ paras: [String], key: String) async throws -> [String] {
         let text = paras.joined(separator: "\n\n")
         let prompt = "Translate this Chinese novel excerpt to English.\n\n\(text)"
         var req = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=\(key)")!)
@@ -92,16 +82,5 @@ enum Translator {
             }
         }
         throw lastError
-    }
-}
-
-// small helper so Translator can read the key without a main-actor hop
-extension AppSettings {
-    nonisolated static func loadKey() throws -> String? {
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let url = dir.appendingPathComponent("settings.json")
-        guard let data = try? Data(contentsOf: url),
-              let d = try? JSONDecoder().decode([String: String].self, from: data) else { return nil }
-        return d["geminiKey"]
     }
 }
