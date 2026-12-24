@@ -32,7 +32,7 @@ final class ReaderSession: ObservableObject {
                 let src = Sites.byID(novel.source)
                 detail = try await src?.detail(of: novel)
             }
-            guard let detail, chapterIdx < detail.chapters.count else { throw SourceError.badResponse("No chapter") }
+            guard let detail, detail.chapters.indices.contains(chapterIdx) else { throw SourceError.badResponse("No chapter") }
             let chapter = detail.chapters[chapterIdx]
             library.recordProgress(novel: novel, idx: chapterIdx, title: chapter.title)
             state = "Fetching chapter…"
@@ -126,7 +126,7 @@ struct RootView: View {
                 }
             }
         }
-        .sheet(item: $reading) { target in
+        .fullScreenCover(item: $reading) { target in
             ReaderView(novel: target.novel, startIdx: target.idx, library: library, settings: settings,
                        onClose: { reading = nil })
         }
@@ -171,10 +171,6 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack {
             List {
-                if library.entries.isEmpty {
-                    Text("Nothing saved yet. Browse or search and tap ★ to add a novel.")
-                        .foregroundStyle(.secondary)
-                }
                 ForEach(library.entries) { e in
                     Button {
                         onOpen(e.novel, e.lastChapterIdx)
@@ -193,6 +189,11 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("Library")
+            .overlay {
+                if library.entries.isEmpty {
+                    ContentUnavailableView("Nothing saved yet", systemImage: "star", description: Text("Browse or search and tap ★ to add a novel."))
+                }
+            }
         }
     }
 }
@@ -359,9 +360,17 @@ struct SearchView: View {
                 if loading { ProgressView().padding() }
                 List {
                     ForEach(results) { n in NovelRow(novel: n, library: library, onOpen: onOpen) }
-                    if !results.isEmpty && results.count % 1 == 0 { EmptyView() }
                 }
                 .listStyle(.plain)
+                .overlay {
+                    if results.isEmpty && !loading {
+                        if query.isEmpty {
+                            ContentUnavailableView("Search Novels", systemImage: "magnifyingglass", description: Text("Search by title or author on UU看书."))
+                        } else {
+                            ContentUnavailableView.search(text: query)
+                        }
+                    }
+                }
                 if let error { Text(error).font(.caption).foregroundStyle(.secondary).padding(.horizontal) }
             }
             .navigationTitle("Search")
@@ -496,18 +505,28 @@ struct ReaderView: View {
     }
 
     private var chapterPane: some View {
-        List {
-            ForEach(session.detail?.chapters ?? []) { ch in
-                Button {
-                    session.open(novel: novel, idx: ch.idx, settings: settings, library: library)
-                } label: {
-                    Text(ch.idx == session.chapterIdx ? "▶ " + ch.title : ch.title)
-                        .font(.caption)
-                        .foregroundStyle(ch.idx == session.chapterIdx ? .primary : .secondary)
+        ScrollViewReader { proxy in
+            List {
+                ForEach(session.detail?.chapters ?? []) { ch in
+                    Button {
+                        session.open(novel: novel, idx: ch.idx, settings: settings, library: library)
+                    } label: {
+                        Text(ch.idx == session.chapterIdx ? "▶ " + ch.title : ch.title)
+                            .font(.subheadline)
+                            .fontWeight(ch.idx == session.chapterIdx ? .semibold : .regular)
+                            .foregroundStyle(ch.idx == session.chapterIdx ? Color.accentColor : Color.primary)
+                    }
+                    .id(ch.idx)
                 }
             }
+            .listStyle(.plain)
+            .onChange(of: session.chapterIdx) { _, newIdx in
+                withAnimation { proxy.scrollTo(newIdx, anchor: .center) }
+            }
+            .onAppear {
+                proxy.scrollTo(session.chapterIdx, anchor: .center)
+            }
         }
-        .listStyle(.plain)
     }
 
     private var textPane: some View {
@@ -530,23 +549,32 @@ struct ReaderView: View {
                     ForEach(Array(paras.enumerated()), id: \.offset) { i, p in
                         Text(display(i: i, original: p))
                             .font(.system(size: settings.fontSize))
+                            .lineSpacing(4)
+                            .textSelection(.enabled)
                             .id(i)
                     }
                     if session.original != nil && !session.transBusy {
                         HStack {
                             Button("⟵ Prev") { session.go(-1, settings: settings, library: library) }
                                 .buttonStyle(.bordered)
+                                .disabled(session.chapterIdx <= 0)
                             Spacer()
                             Button("Next ⟶") { session.go(1, settings: settings, library: library) }
                                 .buttonStyle(.borderedProminent)
+                                .disabled(session.detail.map { session.chapterIdx >= $0.chapters.count - 1 } ?? false)
                         }
                         .padding(.top, 24)
                     }
                 }
                 .padding()
             }
-            .onChange(of: session.done) { _ in
-                withAnimation { proxy.scrollTo(max(0, session.done - 1), anchor: .center) }
+            .onChange(of: session.chapterIdx) { _, _ in
+                proxy.scrollTo(0, anchor: .top)
+            }
+            .onChange(of: session.done) { _, newDone in
+                if newDone > 0 {
+                    withAnimation { proxy.scrollTo(newDone - 1, anchor: .center) }
+                }
             }
         }
     }
