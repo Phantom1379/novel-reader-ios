@@ -83,27 +83,56 @@ final class LibraryStore: ObservableObject {
 final class AppSettings: ObservableObject {
     @Published var geminiKey: String = ""
     @Published var fontSize: Double = 19
+    @Published var lineSpacingFactor: Double = 0.50
+    @Published var readerWidth: Double = 740
     @Published var showOriginal: Bool = false
+    @Published var bilingualMode: Bool = false
+    @Published var readerTheme: ReaderTheme = .midnight
+    @Published var glossary: [String: String] = [:]
 
     private static var fileURL: URL {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return dir.appendingPathComponent("settings.json")
     }
 
+    private struct Persisted: Codable {
+        var geminiKey: String = ""
+        var fontSize: Double = 19
+        var lineSpacingFactor: Double = 0.50
+        var readerWidth: Double = 740
+        var showOriginal: Bool = false
+        var bilingualMode: Bool = false
+        var readerTheme: ReaderTheme = .midnight
+        var glossary: [String: String] = [:]
+    }
+
     init() {
-        if let data = try? Data(contentsOf: Self.fileURL),
-           let d = try? JSONDecoder().decode([String: String].self, from: data) {
-            geminiKey = d["geminiKey"] ?? ""
-            fontSize = Double(d["fontSize"] ?? "19") ?? 19
-            showOriginal = d["showOriginal"] == "1"
-        }
+        guard let data = try? Data(contentsOf: Self.fileURL),
+              let p = try? JSONDecoder().decode(Persisted.self, from: data) else { return }
+        geminiKey = p.geminiKey
+        fontSize = p.fontSize
+        lineSpacingFactor = p.lineSpacingFactor
+        readerWidth = p.readerWidth
+        showOriginal = p.showOriginal
+        bilingualMode = p.bilingualMode
+        readerTheme = p.readerTheme
+        glossary = p.glossary
     }
 
     func save() {
-        let d: [String: String] = ["geminiKey": geminiKey,
-                                   "fontSize": String(fontSize),
-                                   "showOriginal": showOriginal ? "1" : "0"]
-        if let data = try? JSONEncoder().encode(d) { try? data.write(to: Self.fileURL) }
+        let p = Persisted(
+            geminiKey: geminiKey,
+            fontSize: fontSize,
+            lineSpacingFactor: lineSpacingFactor,
+            readerWidth: readerWidth,
+            showOriginal: showOriginal,
+            bilingualMode: bilingualMode,
+            readerTheme: readerTheme,
+            glossary: glossary
+        )
+        if let data = try? JSONEncoder().encode(p) {
+            try? data.write(to: Self.fileURL)
+        }
     }
 }
 

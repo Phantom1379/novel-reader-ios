@@ -5,7 +5,7 @@ enum Translator {
     static let engine = "gemini-3.1-flash-lite"
 
     static let chapterSystemPrompt = """
-    You are a professional literary translator specializing in Chinese web novels.
+    You are a professional literary translator specializing in Chinese web novels (WTR-Lab style MTL).
     Translate the Chinese text into natural, fluent English prose.
     Keep character and place names romanised consistently (pinyin is fine).
     Preserve the paragraph structure: one output paragraph per input paragraph, separated by a blank line.
@@ -22,12 +22,21 @@ enum Translator {
         paragraphs: [String],
         novel: Novel,
         key: String,
+        glossary: [String: String] = [:],
         progress: @escaping (Int, [String]) -> Void
     ) async throws -> [String] {
         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else {
             throw SourceError.badResponse("No Gemini API key. Add one in Config.")
         }
+        let glossaryNote: String
+        if glossary.isEmpty {
+            glossaryNote = ""
+        } else {
+            let pairs = glossary.map { "\($0.key) => \($0.value)" }.joined(separator: "; ")
+            glossaryNote = "\nUse these exact term mappings whenever they appear: \(pairs)\n"
+        }
+
         var out = Array(repeating: "", count: paragraphs.count)
         var i = 0
         while i < paragraphs.count {
@@ -35,19 +44,27 @@ enum Translator {
             let end = min(i + 5, paragraphs.count)
             let chunk = Array(paragraphs[i..<end])
             let done = try await callGemini(
-                prompt: "Translate this Chinese novel excerpt to English.\n\n" + chunk.joined(separator: "\n\n"),
+                prompt: "Translate this Chinese novel excerpt to English.\(glossaryNote)\n" + chunk.joined(separator: "\n\n"),
                 system: chapterSystemPrompt,
                 key: trimmedKey,
                 expectedCount: chunk.count
             )
             for (k, p) in done.enumerated() where i + k < paragraphs.count {
-                out[i + k] = p
+                out[i + k] = applyGlossary(p, glossary: glossary)
             }
             progress(min(end, paragraphs.count), out)
             i = end
         }
         for (j, p) in out.enumerated() where p.isEmpty { out[j] = "[untranslated]" }
         return out
+    }
+
+    static func applyGlossary(_ text: String, glossary: [String: String]) -> String {
+        var result = text
+        for (src, dst) in glossary where !src.isEmpty && !dst.isEmpty {
+            result = result.replacingOccurrences(of: src, with: dst)
+        }
+        return result
     }
 
     static func translateBatch(strings: [String], key: String) async throws -> [String: String] {
