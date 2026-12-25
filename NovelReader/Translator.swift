@@ -5,15 +5,15 @@ enum Translator {
     static let engine = "gemini-3.1-flash-lite"
 
     static let chapterSystemPrompt = """
-    You are a professional literary translator specializing in Chinese web novels (WTR-Lab style MTL).
-    Translate the Chinese text into natural, fluent English prose.
+    You are a professional literary translator specializing in Chinese, Taiwanese, Japanese, Korean, and Vietnamese web novels (WTR-Lab style MTL).
+    Translate the source text into natural, fluent English prose.
     Keep character and place names romanised consistently (pinyin is fine).
     Preserve the paragraph structure: one output paragraph per input paragraph, separated by a blank line.
     Output ONLY the translation, no notes, no preamble.
     """
 
     static let uiSystemPrompt = """
-    Translate each numbered Chinese line (novel titles, authors, categories, short blurbs) into concise, natural English.
+    Translate each numbered Chinese, Taiwanese, Japanese, Korean, or Vietnamese line (novel titles, authors, categories, short blurbs) into concise, natural English.
     Keep the exact same number of lines and keep the leading "N||| " prefix on each line.
     Output ONLY the translated lines, no commentary.
     """
@@ -44,7 +44,7 @@ enum Translator {
             let end = min(i + 5, paragraphs.count)
             let chunk = Array(paragraphs[i..<end])
             let done = try await callGemini(
-                prompt: "Translate this Chinese novel excerpt to English.\(glossaryNote)\n" + chunk.joined(separator: "\n\n"),
+                prompt: "Translate this web novel excerpt to English.\(glossaryNote)\n" + chunk.joined(separator: "\n\n"),
                 system: chapterSystemPrompt,
                 key: trimmedKey,
                 expectedCount: chunk.count
@@ -232,6 +232,14 @@ final class UITranslator: ObservableObject {
     }
 
     private func containsCJK(_ s: String) -> Bool {
-        s.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value) }
+        s.unicodeScalars.contains {
+            let v = $0.value
+            return (0x4E00...0x9FFF).contains(v)   // CJK Hanzi/Kanji
+                || (0x3400...0x4DBF).contains(v)   // CJK Ext A
+                || (0x3040...0x30FF).contains(v)   // Japanese Hiragana & Katakana
+                || (0xAC00...0xD7AF).contains(v)   // Korean Hangul Syllables
+                || (0x0102...0x01B0).contains(v)   // Vietnamese Latin Extended
+                || (0x1EA0...0x1EF9).contains(v)   // Vietnamese diacritics
+        }
     }
 }

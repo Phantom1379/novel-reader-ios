@@ -333,7 +333,7 @@ struct BrowseView: View {
                             Button {
                                 sourceID = s.id; catIdx = 0; page = 1; novels = []; load()
                             } label: {
-                                Text(uiTranslator.display(s.name, showOriginal: settings.showOriginal))
+                                Text("[\(s.language)] " + uiTranslator.display(s.name, showOriginal: settings.showOriginal))
                                     .font(.subheadline.weight(active ? .bold : .medium))
                                     .foregroundStyle(active ? .white : .secondary)
                                     .padding(.horizontal, 14).padding(.vertical, 8)
