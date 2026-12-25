@@ -8,4 +8,4 @@ struct NovelReaderApp: App {
         }
     }
 }
-// build trigger 2026-12-25: rebuild after NovelHub VN parser fix
+// build trigger 2026-12-25: round 6 AI smart sort
