@@ -306,6 +306,8 @@ struct BrowseView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var draftKey = ""
+    @State private var showRescue = false
+    @State private var rescueTarget: URL?
 
     var body: some View {
         NavigationStack {
@@ -423,16 +425,54 @@ struct BrowseView: View {
             .padding(.top, 6)
             .animeBackground()
             .navigationTitle("Novel Finder")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    if let sURL = siteURL {
+                        Button {
+                            rescueTarget = sURL
+                            showRescue = true
+                        } label: {
+                            Image(systemName: "safari")
+                        }
+                        .accessibilityLabel("Open site in App Browser")
+                    }
+                }
+            }
             .task(id: sourceID + "#" + String(catIdx)) { if novels.isEmpty { load() } }
             .onChange(of: settings.geminiKey) { _, _ in enqueueVisible() }
             .overlay {
                 if novels.isEmpty && loading {
                     ProgressView("Loading titles…").tint(AnimeTheme.sakura)
                 } else if let error, novels.isEmpty {
-                    Text(error).font(.footnote).foregroundStyle(.secondary).padding()
+                    VStack(spacing: 12) {
+                        Text(error).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        if let sURL = siteURL {
+                            Button {
+                                rescueTarget = sURL
+                                showRescue = true
+                            } label: {
+                                Label("Open Site in App Browser", systemImage: "safari")
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(AnimeTheme.sakura)
+                        }
+                    }
+                    .padding()
+                }
+            }
+            .sheet(isPresented: $showRescue) {
+                if let rt = rescueTarget {
+                    RescueBrowserSheet(url: rt) { _, _ in
+                        page = 1; novels = []; load()
+                    }
                 }
             }
         }
+    }
+
+    private var siteURL: URL? {
+        guard let src = Sites.byID(sourceID), let u = URL(string: src.base), u.scheme != nil, u.host != nil else { return nil }
+        return u
     }
 
     private func enqueueVisible() {
