@@ -663,6 +663,15 @@ struct ReaderView: View {
                             Image(systemName: "list.bullet.indent")
                         }
                     }
+                    Button {
+                        if let rURL = session.rescueURL {
+                            rescueTarget = rURL
+                            showRescue = true
+                        }
+                    } label: {
+                        Image(systemName: "safari")
+                    }
+                    .accessibilityLabel("Rescue Browser")
                     Button { showGlossarySheet = true } label: {
                         Image(systemName: "character.book.closed")
                     }
