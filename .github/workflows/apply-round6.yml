@@ -1,5 +1,7 @@
 name: Apply round 6
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   apply:
     runs-on: ubuntu-latest
