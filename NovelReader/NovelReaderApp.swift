@@ -8,4 +8,4 @@ struct NovelReaderApp: App {
         }
     }
 }
-// build trigger 2026-12-25: round 6 AI smart sort
+// build trigger 2026-12-25: round 7 fetch resilience + round 8 rescue browser
