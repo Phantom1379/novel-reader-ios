@@ -1,0 +1,19 @@
+name: Apply round 13
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch
+        run: |
+          git apply round13.patch || { git diff --check; exit 1; }
+          git config user.name "Fo"
+          git config user.email "actions@wajo.ai"
+          git add NovelReader/Translator.swift NovelReader/Views.swift
+          git commit -m "Round 13: page translation survives rate limits"
+          git push
+          git rm -q round13.patch .github/workflows/apply-round13.yml
+          git commit -m "Clean up round 13 patch files" && git push
