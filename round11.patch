@@ -1,0 +1,15 @@
+diff --git a/NovelReader/Views.swift b/NovelReader/Views.swift
+index efb0e0a..c1d50bb 100644
+--- a/NovelReader/Views.swift
++++ b/NovelReader/Views.swift
+@@ -1240,8 +1240,10 @@ struct RescueBrowserSheet: View {
+                     ToolbarItem(placement: .confirmationAction) {
+                         Button {
+                             grabbing = true
+                             box.grab { html, pageURL in
+                                 onUse(html, pageURL)
++                                grabbing = false
++                                dismiss()
+                             }
+                         } label: {
+                             Text(grabbing ? "Saving..." : "Use This Page")
