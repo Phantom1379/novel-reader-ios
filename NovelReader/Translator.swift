@@ -59,6 +59,36 @@ enum Translator {
         return out
     }
 
+    static func translatePage(
+        paragraphs: [String],
+        key: String,
+        progress: @escaping (Int, [String]) -> Void
+    ) async -> [String] {
+        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        var out = Array(repeating: "", count: paragraphs.count)
+        guard !trimmedKey.isEmpty else { return paragraphs }
+        var i = 0
+        while i < paragraphs.count {
+            let end = min(i + 15, paragraphs.count)
+            let chunk = Array(paragraphs[i..<end])
+            do {
+                let done = try await callGemini(
+                    prompt: "Translate this web page text to English. Keep the paragraph structure: one output paragraph per input paragraph, separated by a blank line.\n" + chunk.joined(separator: "\n\n"),
+                    system: chapterSystemPrompt,
+                    key: trimmedKey,
+                    expectedCount: chunk.count
+                )
+                for (k, p) in done.enumerated() where i + k < paragraphs.count { out[i + k] = p }
+            } catch {
+                for j in i..<end { out[j] = paragraphs[j] }
+            }
+            progress(min(end, paragraphs.count), out)
+            i = end
+        }
+        for (j, p) in out.enumerated() where p.isEmpty { out[j] = paragraphs[j] }
+        return out
+    }
+
     static func applyGlossary(_ text: String, glossary: [String: String]) -> String {
         var result = text
         for (src, dst) in glossary where !src.isEmpty && !dst.isEmpty {
@@ -127,7 +157,8 @@ enum Translator {
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         var lastError: Error = SourceError.badResponse("Gemini call failed")
-        for attempt in 0..<3 {
+        let waits: [UInt64] = [2_000_000_000, 5_000_000_000, 10_000_000_000, 15_000_000_000, 25_000_000_000]
+        for attempt in 0..<6 {
             do {
                 let (data, resp) = try await URLSession.shared.data(for: req)
                 guard let http = resp as? HTTPURLResponse else { throw SourceError.badResponse("No response") }
@@ -145,8 +176,8 @@ enum Translator {
                 return parts.compactMap { $0["text"] as? String }.joined()
             } catch {
                 lastError = error
-                if attempt < 2 {
-                    try await Task.sleep(nanoseconds: UInt64(1_500_000_000 * (attempt + 1)))
+                if attempt < 5 {
+                    try await Task.sleep(nanoseconds: waits[attempt])
                 }
             }
         }

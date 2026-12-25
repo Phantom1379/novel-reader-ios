@@ -1387,6 +1387,10 @@ struct WebBrowserView: View {
 
     private func translatePage() {
         guard let url = web.currentURL else { return }
+        guard !settings.geminiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            transError = "No Gemini API key. Add one in Glossary & UI."
+            return
+        }
         translating = true
         transProgress = ""
         transError = nil
@@ -1397,18 +1401,11 @@ struct WebBrowserView: View {
                 transError = "No readable text found on this page."
                 return
             }
-            let novel = CustomNovelLink.makeNovel(from: url.absoluteString, title: web.pageTitle.isEmpty ? nil : web.pageTitle)
-                ?? Novel(source: "custom", url: url.absoluteString, title: web.pageTitle.isEmpty ? (url.host ?? "Page") : web.pageTitle, author: url.host ?? "", blurb: "Translated from the Web tab.", latest: "")
-            do {
-                let out = try await Translator.translate(paragraphs: paras, novel: novel, key: settings.geminiKey) { done, _ in
-                    transProgress = "\(done)/\(paras.count)"
-                }
-                translating = false
-                pageSheet = PageTranslation(title: web.pageTitle.isEmpty ? (url.host ?? url.absoluteString) : web.pageTitle, paragraphs: out, url: url)
-            } catch {
-                translating = false
-                transError = error.localizedDescription
+            let out = await Translator.translatePage(paragraphs: paras, key: settings.geminiKey) { done, _ in
+                transProgress = "\(done)/\(paras.count)"
             }
+            translating = false
+            pageSheet = PageTranslation(title: web.pageTitle.isEmpty ? (url.host ?? url.absoluteString) : web.pageTitle, paragraphs: out, url: url)
         }
     }
 
