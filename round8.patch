@@ -32,16 +32,158 @@ index 4424fab..1dded33 100644
 +        }
 +        for c in cookies { HTTPCookieStorage.shared.setCookie(c) }
 +    }
- 
++
      static let gb18030: String.Encoding = {
          let enc = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
-@@ -32,6 +59,10 @@ enum Fetcher {
-         guard let parsedURL = URL(string: url) else {
-             throw SourceError.badResponse("Invalid URL: \(url)")
-         }
+         return String.Encoding(rawValue: enc)
+@@ -30,6 +57,9 @@ enum Fetcher {
+     }()
+ 
+     static func getString(_ url: String, method: String = "GET", body: [String: String]? = nil, referer: String? = nil) async throws -> String {
 +        if let html = takeOverrideHTML(for: url), !html.isEmpty {
 +            return html
 +        }
-         var req = URLRequest(url: parsedURL)
-         req.httpMethod = method
-         req.timeoutInterval = 25
+         guard let parsedURL = URL(string: url) else {
+             throw SourceError.badResponse("Invalid URL: \(url)")
+         }
+diff --git a/NovelReader/Views.swift b/NovelReader/Views.swift
+index a246f43..b354cfb 100644
+--- a/NovelReader/Views.swift
++++ b/NovelReader/Views.swift
+@@ -15,6 +15,19 @@ final class ReaderSession: ObservableObject {
+     var novel = Novel(source: "", url: "", title: "", author: "", blurb: "", latest: "")
+     private var task: Task<Void, Never>?
+ 
++    var rescueURL: URL? {
++        func full(_ raw: String) -> URL? {
++            guard !raw.isEmpty else { return nil }
++            if let u = URL(string: raw), u.scheme != nil, u.host != nil { return u }
++            guard let base = URL(string: novel.url), base.scheme != nil else { return nil }
++            return URL(string: raw, relativeTo: base)?.absoluteURL
++        }
++        if let d = detail, d.chapters.indices.contains(chapterIdx), !d.chapters[chapterIdx].url.isEmpty {
++            return full(d.chapters[chapterIdx].url) ?? full(novel.url)
++        }
++        return full(novel.url)
++    }
++
+     func cancel() { task?.cancel() }
+ 
+     func open(novel: Novel, idx: Int, settings: AppSettings, library: LibraryStore) {
+@@ -615,6 +628,8 @@ struct ReaderView: View {
+     @State private var showGlossarySheet = false
+     @State private var termSrc = ""
+     @State private var termDst = ""
++    @State private var showRescue = false
++    @State private var rescueTarget: URL?
+ 
+     private var progressFraction: Double {
+         let totalCh = max(1, session.detail?.chapters.count ?? 1)
+@@ -758,6 +773,15 @@ struct ReaderView: View {
+                 }
+                 .presentationDetents([.medium, .large])
+             }
++            .sheet(isPresented: $showRescue) {
++                if let rt = rescueTarget {
++                    RescueBrowserSheet(url: rt) { html, pageURL in
++                        let keys = Array(Set([rt.absoluteString, pageURL.absoluteString])).filter { !$0.isEmpty }
++                        if !html.isEmpty { Fetcher.setOverrideHTML(html, for: keys) }
++                        session.open(novel: novel, idx: session.chapterIdx, settings: settings, library: library)
++                    }
++                }
++            }
+             .onAppear {
+                 if session.original == nil && session.detail == nil {
+                     session.open(novel: novel, idx: startIdx, settings: settings, library: library)
+@@ -822,6 +846,16 @@ struct ReaderView: View {
+                                 }
+                                 .buttonStyle(.borderedProminent)
+                                 .tint(AnimeTheme.violet)
++                                if let rURL = session.rescueURL {
++                                    Button {
++                                        rescueTarget = rURL
++                                        showRescue = true
++                                    } label: {
++                                        Label("Open in App Browser", systemImage: "safari")
++                                    }
++                                    .buttonStyle(.bordered)
++                                    .tint(AnimeTheme.sakura)
++                                }
+                             }
+                             .padding()
+                             .animeCard()
+@@ -1063,4 +1097,72 @@ struct AddNovelLinkSheet: View {
+         }
+         .presentationDetents([.medium])
+     }
+-}
+\ No newline at end of file
++}
++
++// MARK: - Rescue Browser (open a blocked page in-app, verify it, hand it to the fetcher)
++
++final class RescueBox: ObservableObject {
++    weak var web: WKWebView?
++
++    @MainActor
++    func grab(onUse: @escaping (String, URL) -> Void) {
++        guard let web else { return }
++        let current = web.url ?? URL(fileURLWithPath: "/")
++        web.evaluateJavaScript("document.documentElement.outerHTML") { obj, _ in
++            let html = obj as? String ?? ""
++            Task { @MainActor in
++                await Fetcher.harvestCookies(from: .default())
++                onUse(html, current)
++            }
++        }
++    }
++}
++
++struct RescueWebView: UIViewRepresentable {
++    let url: URL
++    @ObservedObject var box: RescueBox
++
++    func makeUIView(context: Context) -> WKWebView {
++        let cfg = WKWebViewConfiguration()
++        cfg.websiteDataStore = .default()
++        let wv = WKWebView(frame: .zero, configuration: cfg)
++        box.web = wv
++        wv.load(URLRequest(url: url))
++        return wv
++    }
++
++    func updateUIView(_ uiView: WKWebView, context: Context) {}
++}
++
++struct RescueBrowserSheet: View {
++    let url: URL
++    var onUse: (String, URL) -> Void
++    @Environment(\.dismiss) private var dismiss
++    @StateObject private var box = RescueBox()
++    @State private var grabbing = false
++
++    var body: some View {
++        NavigationStack {
++            RescueWebView(url: url, box: box)
++                .ignoresSafeArea(edges: .bottom)
++                .navigationTitle("Rescue Browser")
++                .navigationBarTitleDisplayMode(.inline)
++                .toolbar {
++                    ToolbarItem(placement: .cancellationAction) {
++                        Button("Cancel") { dismiss() }
++                    }
++                    ToolbarItem(placement: .confirmationAction) {
++                        Button {
++                            grabbing = true
++                            box.grab { html, pageURL in
++                                onUse(html, pageURL)
++                            }
++                        } label: {
++                            Text(grabbing ? "Saving..." : "Use This Page")
++                        }
++                        .disabled(grabbing)
++                    }
++                }
++        }
++    }
++}
