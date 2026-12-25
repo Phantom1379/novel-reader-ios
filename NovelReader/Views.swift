@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 @MainActor
 final class ReaderSession: ObservableObject {
