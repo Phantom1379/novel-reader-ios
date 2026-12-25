@@ -8,3 +8,4 @@ struct NovelReaderApp: App {
         }
     }
 }
+// build trigger 2026-12-25: rebuild after NovelHub VN parser fix
