@@ -118,10 +118,10 @@ struct RootView: View {
     @StateObject private var library = LibraryStore()
     @StateObject private var settings = AppSettings()
     @StateObject private var uiTranslator = UITranslator()
-    @State private var section: Section = .browse
+    @State private var section: Section = .web
     @State private var reading: ReadingTarget?
 
-    enum Section: Hashable, CaseIterable { case library, browse, search, settings }
+    enum Section: Hashable, CaseIterable { case web, library, browse, search, settings }
 
     var body: some View {
         Group {
@@ -145,6 +145,8 @@ struct RootView: View {
                 }
             } else {
                 TabView(selection: $section) {
+                    WebBrowserView(library: library, settings: settings, uiTranslator: uiTranslator) { n, i in reading = ReadingTarget(novel: n, idx: i) }
+                        .tabItem { Label("Web", systemImage: "globe") }.tag(Section.web)
                     LibraryView(library: library, settings: settings, uiTranslator: uiTranslator) { n, i in reading = ReadingTarget(novel: n, idx: i) }
                         .tabItem { Label("Shelf", systemImage: "books.vertical.fill") }.tag(Section.library)
                     BrowseView(library: library, settings: settings, uiTranslator: uiTranslator) { n, i in reading = ReadingTarget(novel: n, idx: i) }
@@ -172,6 +174,7 @@ struct RootView: View {
 
     @ViewBuilder private var detailView: some View {
         switch section {
+        case .web: WebBrowserView(library: library, settings: settings, uiTranslator: uiTranslator) { n, i in reading = ReadingTarget(novel: n, idx: i) }
         case .library: LibraryView(library: library, settings: settings, uiTranslator: uiTranslator) { n, i in reading = ReadingTarget(novel: n, idx: i) }
         case .browse: BrowseView(library: library, settings: settings, uiTranslator: uiTranslator) { n, i in reading = ReadingTarget(novel: n, idx: i) }
         case .search: SearchView(library: library, settings: settings, uiTranslator: uiTranslator) { n, i in reading = ReadingTarget(novel: n, idx: i) }
@@ -183,6 +186,7 @@ struct RootView: View {
 extension RootView.Section {
     var title: String {
         switch self {
+        case .web: return "Web"
         case .library: return "Shelf"
         case .browse: return "Discover"
         case .search: return "Search"
@@ -192,6 +196,7 @@ extension RootView.Section {
 
     var icon: String {
         switch self {
+        case .web: return "globe"
         case .library: return "books.vertical.fill"
         case .browse: return "sparkles"
         case .search: return "magnifyingglass"
@@ -1137,6 +1142,290 @@ struct AddNovelLinkSheet: View {
             }
         }
         .presentationDetents([.medium])
+    }
+}
+
+// MARK: - Web Browser (homepage: search or open any page, translate it, save it as a novel)
+
+@MainActor
+final class WebSession: ObservableObject {
+    weak var web: WKWebView?
+    @Published var loading = false
+    @Published var progress: Double = 0
+    @Published var canBack = false
+    @Published var canForward = false
+    @Published var currentURL: URL?
+    @Published var pageTitle = ""
+
+    func go(to raw: String) {
+        guard let web else { return }
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        var target: URL?
+        if let u = URL(string: t), u.scheme != nil {
+            target = u
+        } else if !t.contains(" ") && t.contains(".") {
+            target = URL(string: "https://" + t)
+        } else if let q = t.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            target = URL(string: "https://duckduckgo.com/?q=" + q)
+        }
+        guard let target else { return }
+        web.load(URLRequest(url: target))
+    }
+
+    func back() { web?.goBack() }
+    func forward() { web?.goForward() }
+    func reload() { web?.reload() }
+
+    func extractParagraphs() async -> [String] {
+        guard let web else { return [] }
+        let raw: String = await withCheckedContinuation { cont in
+            web.evaluateJavaScript("document.body ? document.body.innerText : ''") { obj, _ in
+                cont.resume(returning: obj as? String ?? "")
+            }
+        }
+        return Array(raw
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.count >= 2 }
+            .prefix(100))
+    }
+}
+
+final class WebChromeCoordinator: NSObject, WKNavigationDelegate {
+    weak var session: WebSession?
+    private var obs: [NSKeyValueObservation] = []
+
+    func attach(_ webView: WKWebView, session: WebSession) {
+        self.session = session
+        obs = [
+            webView.observe(\.isLoading, options: [.initial, .new]) { wv, _ in Task { @MainActor in session.loading = wv.isLoading } },
+            webView.observe(\.estimatedProgress, options: [.new]) { wv, _ in Task { @MainActor in session.progress = wv.estimatedProgress } },
+            webView.observe(\.canGoBack, options: [.initial, .new]) { wv, _ in Task { @MainActor in session.canBack = wv.canGoBack } },
+            webView.observe(\.canGoForward, options: [.initial, .new]) { wv, _ in Task { @MainActor in session.canForward = wv.canGoForward } },
+            webView.observe(\.url, options: [.new]) { wv, _ in Task { @MainActor in session.currentURL = wv.url } },
+            webView.observe(\.title, options: [.new]) { wv, _ in Task { @MainActor in session.pageTitle = wv.title ?? "" } }
+        ]
+        webView.navigationDelegate = self
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        session?.loading = true
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        session?.loading = false
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        session?.loading = false
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        session?.loading = false
+    }
+}
+
+struct WebChrome: UIViewRepresentable {
+    @ObservedObject var session: WebSession
+    let initialURL: URL?
+
+    func makeCoordinator() -> WebChromeCoordinator { WebChromeCoordinator() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.allowsBackForwardNavigationGestures = true
+        wv.customUserAgent = Fetcher.ua
+        session.web = wv
+        context.coordinator.attach(wv, session: session)
+        if let initialURL { wv.load(URLRequest(url: initialURL)) }
+        return wv
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
+
+struct PageTranslation: Identifiable {
+    let id = UUID()
+    let title: String
+    let paragraphs: [String]
+    let url: URL
+}
+
+struct PageTranslationSheet: View {
+    let page: PageTranslation
+    var onSave: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(page.title).font(.title3.bold()).foregroundStyle(AnimeTheme.sakura)
+                    Text("First 100 paragraphs translated with Gemini. Save the page to read it chapter by chapter in the reader.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    ForEach(Array(page.paragraphs.enumerated()), id: \.offset) { _, p in
+                        Text(p).font(.system(size: 18, design: .serif)).foregroundStyle(.primary)
+                    }
+                }
+                .padding()
+            }
+            .background(AnimeTheme.paperBackground(for: .midnight).ignoresSafeArea())
+            .navigationTitle("Translated page")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button { onSave(); dismiss() } label: {
+                        Label("Save to Shelf", systemImage: "bookmark.fill")
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct WebBrowserView: View {
+    @ObservedObject var library: LibraryStore
+    @ObservedObject var settings: AppSettings
+    @ObservedObject var uiTranslator: UITranslator
+    var onOpen: (Novel, Int) -> Void
+
+    @StateObject private var web = WebSession()
+    @State private var address = ""
+    @FocusState private var addressFocused: Bool
+    @State private var translating = false
+    @State private var transProgress = ""
+    @State private var transError: String?
+    @State private var pageSheet: PageTranslation?
+    @State private var savedNovel: Novel?
+    @State private var showSavedAlert = false
+    @State private var saveError: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").font(.subheadline).foregroundStyle(.secondary)
+                        TextField("Search or enter site address", text: $address)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .submitLabel(.go)
+                            .focused($addressFocused)
+                            .onSubmit { web.go(to: address); addressFocused = false }
+                        if !address.isEmpty {
+                            Button { address = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                        }
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 9)
+                    .background(Capsule().fill(Color(uiColor: .secondarySystemBackground)))
+
+                    Button {
+                        web.go(to: address); addressFocused = false
+                    } label: { Image(systemName: "arrow.up.circle.fill").font(.title3) }
+                        .tint(AnimeTheme.sakura)
+                        .accessibilityLabel("Go")
+                }
+                .padding(.horizontal).padding(.vertical, 8)
+
+                if web.loading {
+                    ProgressView(value: max(0.05, web.progress)).tint(AnimeTheme.sakura).padding(.horizontal)
+                }
+                if translating {
+                    Text(transProgress.isEmpty ? "Translating page\u{2026}" : "Translating page\u{2026} \(transProgress)")
+                        .font(.caption2).foregroundStyle(AnimeTheme.sakura).padding(.bottom, 4)
+                }
+
+                WebChrome(session: web, initialURL: URL(string: "https://duckduckgo.com"))
+                    .ignoresSafeArea(edges: .bottom)
+            }
+            .onChange(of: web.currentURL) { _, newURL in
+                if !addressFocused, let u = newURL { address = u.absoluteString }
+            }
+            .navigationTitle("Web")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .navigationBarLeading) {
+                    Button { web.back() } label: { Image(systemName: "chevron.left") }.disabled(!web.canBack)
+                    Button { web.forward() } label: { Image(systemName: "chevron.right") }.disabled(!web.canForward)
+                    Button { web.reload() } label: { Image(systemName: "arrow.clockwise") }
+                }
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button { translatePage() } label: { Image(systemName: "character.bubble") }
+                        .disabled(translating || web.currentURL == nil)
+                        .accessibilityLabel("Translate page")
+                    Button { saveToShelf() } label: { Image(systemName: "bookmark.fill") }
+                        .disabled(web.currentURL == nil)
+                        .accessibilityLabel("Save to Shelf")
+                }
+            }
+            .sheet(item: $pageSheet) { page in
+                PageTranslationSheet(page: page) {
+                    saveToShelf(page.url, page.title)
+                }
+            }
+            .alert("Saved to Shelf", isPresented: $showSavedAlert, presenting: savedNovel) { novel in
+                Button("Read now") { onOpen(novel, 0) }
+                Button("Later", role: .cancel) {}
+            } message: { novel in
+                Text("\(novel.title) is on your Shelf. Open it there to read with chapter-by-chapter translation.")
+            }
+            .alert("Can't do that", isPresented: Binding(
+                get: { transError != nil || saveError != nil },
+                set: { if !$0 { transError = nil; saveError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(transError ?? saveError ?? "")
+            }
+        }
+    }
+
+    private func translatePage() {
+        guard let url = web.currentURL else { return }
+        translating = true
+        transProgress = ""
+        transError = nil
+        Task {
+            let paras = await web.extractParagraphs()
+            guard !paras.isEmpty else {
+                translating = false
+                transError = "No readable text found on this page."
+                return
+            }
+            let novel = CustomNovelLink.makeNovel(from: url.absoluteString, title: web.pageTitle.isEmpty ? nil : web.pageTitle)
+                ?? Novel(source: "custom", url: url.absoluteString, title: web.pageTitle.isEmpty ? (url.host ?? "Page") : web.pageTitle, author: url.host ?? "", blurb: "Translated from the Web tab.", latest: "")
+            do {
+                let out = try await Translator.translate(paragraphs: paras, novel: novel, key: settings.geminiKey) { done, _ in
+                    transProgress = "\(done)/\(paras.count)"
+                }
+                translating = false
+                pageSheet = PageTranslation(title: web.pageTitle.isEmpty ? (url.host ?? url.absoluteString) : web.pageTitle, paragraphs: out, url: url)
+            } catch {
+                translating = false
+                transError = error.localizedDescription
+            }
+        }
+    }
+
+    private func saveToShelf() {
+        guard let url = web.currentURL else { return }
+        saveToShelf(url, web.pageTitle)
+    }
+
+    private func saveToShelf(_ url: URL, _ title: String) {
+        guard let novel = CustomNovelLink.makeNovel(from: url.absoluteString, title: title.isEmpty ? nil : title) else {
+            saveError = "This page doesn't look like a novel link."
+            return
+        }
+        if !library.isBookmarked(novel) { library.toggle(novel) }
+        uiTranslator.enqueue([novel.title, novel.author], apiKey: settings.geminiKey)
+        savedNovel = novel
+        showSavedAlert = true
     }
 }
 
