@@ -45,7 +45,14 @@ enum Fetcher {
             req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
             req.httpBody = formEncode(body).data(using: .utf8)
         }
-        let (data, resp) = try await session.data(for: req)
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await session.data(for: req)
+        } catch {
+            if method == "GET", let ai = await SmartParse.fetchViaAI(url) { return ai }
+            throw error
+        }
         guard let http = resp as? HTTPURLResponse else {
             throw SourceError.badResponse("No HTTP response")
         }
@@ -54,9 +61,11 @@ enum Fetcher {
             if method == "GET", let webHTML = try? await fetchViaWebView(parsedURL, referer: referer), !webHTML.isEmpty {
                 return webHTML
             }
+            if let ai = await SmartParse.fetchViaAI(url) { return ai }
             throw SourceError.badResponse("Blocked by site (HTTP \(http.statusCode) / anti-bot challenge).")
         }
         guard (200..<400).contains(http.statusCode) else {
+            if method == "GET", let ai = await SmartParse.fetchViaAI(url) { return ai }
             throw SourceError.badResponse("Site returned \(http.statusCode)")
         }
         return decoded

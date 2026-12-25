@@ -115,6 +115,9 @@ final class Source88Shuba: NovelSource {
             }
         }
         chapters = Sites.sortChapters(chapters)
+        if SmartParse.needsAIOrder(chapters) {
+            chapters = await SmartParse.aiOrder(chapters)
+        }
         for (i, _) in chapters.enumerated() { chapters[i].idx = i }
         return NovelDetail(novel: n, blurb: blurb, chapters: chapters)
     }
@@ -709,6 +712,10 @@ final class SourceCustomURL: NovelSource {
             let cleaned = Fetcher.clean(Fetcher.stripTags(t))
             if !cleaned.isEmpty { n.title = cleaned }
         }
+        let aiChapters = await SmartParse.customChapters(fromHTML: html, pageURL: novel.url)
+        if aiChapters.count >= 3 {
+            return NovelDetail(novel: n, blurb: n.blurb, chapters: aiChapters)
+        }
         return NovelDetail(novel: n, blurb: n.blurb, chapters: [ChapterInfo(idx: 0, title: n.title, url: novel.url)])
     }
 
@@ -731,6 +738,12 @@ final class SourceCustomURL: NovelSource {
             .map { Fetcher.clean(String($0)) }
             .filter { $0.count >= 2 }
 
+        if paras.isEmpty, let aiText = await SmartParse.extractChapterText(fromHTML: html) {
+            let aiLines = aiText.split(separator: "\n").map { Fetcher.clean(String($0)) }.filter { $0.count >= 2 }
+            if !aiLines.isEmpty {
+                return ChapterText(title: title, paragraphs: aiLines)
+            }
+        }
         guard !paras.isEmpty else {
             throw SourceError.badResponse("No readable text found at this link.")
         }
