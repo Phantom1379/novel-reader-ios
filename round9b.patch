@@ -1,0 +1,44 @@
+diff --git a/NovelReader/Sites.swift b/NovelReader/Sites.swift
+index 44713ce..7d1497e 100644
+--- a/NovelReader/Sites.swift
++++ b/NovelReader/Sites.swift
+@@ -1006,4 +1006,24 @@ enum Sites {
+         }
+         return list.reversed()
+     }
+-}
+\ No newline at end of file
++}
++// Round 9b: homepage URL for the open-site rescue browser (not all
++// sources have a fixed base, so it is keyed off the source id here).
++extension NovelSource {
++    var siteBase: String? {
++        switch id {
++        case "shuba88": return "https://www.88shuba.com"
++        case "uukan": return "https://uukanshu.cc"
++        case "kanunu": return "https://www.kanunu8.com"
++        case "sfacg": return "https://book.sfacg.com"
++        case "syosetu": return "https://yomou.syosetu.com"
++        case "kakuyomu": return "https://kakuyomu.jp"
++        case "booktoki": return "https://booktoki468.com"
++        case "kakaopage": return "https://page.kakao.com"
++        case "twkan": return "https://twkan.com"
++        case "myrics": return "https://www.myrics.com"
++        case "novelhubvn": return "https://novelhub.vn"
++        default: return nil
++        }
++    }
++}
+diff --git a/NovelReader/Views.swift b/NovelReader/Views.swift
+index 817c58b..d594ca4 100644
+--- a/NovelReader/Views.swift
++++ b/NovelReader/Views.swift
+@@ -471,7 +471,7 @@ struct BrowseView: View {
+     }
+ 
+     private var siteURL: URL? {
+-        guard let src = Sites.byID(sourceID), let u = URL(string: src.base), u.scheme != nil, u.host != nil else { return nil }
++        guard let src = Sites.byID(sourceID), let u = URL(string: src.siteBase ?? ""), u.scheme != nil, u.host != nil else { return nil }
+         return u
+     }
+ 
