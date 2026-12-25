@@ -1,0 +1,23 @@
+name: Apply round 9
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply patch and commit
+        run: |
+          git config user.name "Phantom1379"
+          git config user.email "sahib7979@outlook.com"
+          git apply -3 round9.patch || git apply round9.patch
+          rm -f round9.patch
+          git rm -q .github/workflows/apply-round9.yml
+          git add -A
+          git commit -m "Round 9: open-site rescue browser on Novel Finder"
+          git push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
