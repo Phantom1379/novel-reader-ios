@@ -16,6 +16,33 @@ enum Fetcher {
     static let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
     static let desktopUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
+    // Round 8: rescue-browser plumbing. A page the user loaded and verified in the
+    // in-app browser is handed back to the fetch pipeline as a one-shot override,
+    // and the browser's session cookies are copied over so later requests pass.
+    private static let overrideLock = NSLock()
+    private static var overrideStore: [String: String] = [:]
+
+    static func setOverrideHTML(_ html: String, for urls: [String]) {
+        overrideLock.lock(); defer { overrideLock.unlock() }
+        for u in urls where !u.isEmpty { overrideStore[u] = html }
+    }
+
+    static func takeOverrideHTML(for url: String) -> String? {
+        overrideLock.lock(); defer { overrideLock.unlock() }
+        if let html = overrideStore.removeValue(forKey: url) { return html }
+        let trimmed = url.split(separator: "#", maxSplits: 1).first.map(String.init) ?? url
+        if trimmed != url, let html = overrideStore.removeValue(forKey: trimmed) { return html }
+        return nil
+    }
+
+    @MainActor
+    static func harvestCookies(from store: WKWebsiteDataStore) async {
+        let cookies: [HTTPCookie] = await withCheckedContinuation { cont in
+            store.httpCookieStore.getAllCookies { cont.resume(returning: $0) }
+        }
+        for c in cookies { HTTPCookieStorage.shared.setCookie(c) }
+    }
+
     static let gb18030: String.Encoding = {
         let enc = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
         return String.Encoding(rawValue: enc)
@@ -30,6 +57,9 @@ enum Fetcher {
     }()
 
     static func getString(_ url: String, method: String = "GET", body: [String: String]? = nil, referer: String? = nil) async throws -> String {
+        if let html = takeOverrideHTML(for: url), !html.isEmpty {
+            return html
+        }
         guard let parsedURL = URL(string: url) else {
             throw SourceError.badResponse("Invalid URL: \(url)")
         }

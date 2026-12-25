@@ -15,6 +15,19 @@ final class ReaderSession: ObservableObject {
     var novel = Novel(source: "", url: "", title: "", author: "", blurb: "", latest: "")
     private var task: Task<Void, Never>?
 
+    var rescueURL: URL? {
+        func full(_ raw: String) -> URL? {
+            guard !raw.isEmpty else { return nil }
+            if let u = URL(string: raw), u.scheme != nil, u.host != nil { return u }
+            guard let base = URL(string: novel.url), base.scheme != nil else { return nil }
+            return URL(string: raw, relativeTo: base)?.absoluteURL
+        }
+        if let d = detail, d.chapters.indices.contains(chapterIdx), !d.chapters[chapterIdx].url.isEmpty {
+            return full(d.chapters[chapterIdx].url) ?? full(novel.url)
+        }
+        return full(novel.url)
+    }
+
     func cancel() { task?.cancel() }
 
     func open(novel: Novel, idx: Int, settings: AppSettings, library: LibraryStore) {
@@ -615,6 +628,8 @@ struct ReaderView: View {
     @State private var showGlossarySheet = false
     @State private var termSrc = ""
     @State private var termDst = ""
+    @State private var showRescue = false
+    @State private var rescueTarget: URL?
 
     private var progressFraction: Double {
         let totalCh = max(1, session.detail?.chapters.count ?? 1)
@@ -758,6 +773,15 @@ struct ReaderView: View {
                 }
                 .presentationDetents([.medium, .large])
             }
+            .sheet(isPresented: $showRescue) {
+                if let rt = rescueTarget {
+                    RescueBrowserSheet(url: rt) { html, pageURL in
+                        let keys = Array(Set([rt.absoluteString, pageURL.absoluteString])).filter { !$0.isEmpty }
+                        if !html.isEmpty { Fetcher.setOverrideHTML(html, for: keys) }
+                        session.open(novel: novel, idx: session.chapterIdx, settings: settings, library: library)
+                    }
+                }
+            }
             .onAppear {
                 if session.original == nil && session.detail == nil {
                     session.open(novel: novel, idx: startIdx, settings: settings, library: library)
@@ -822,6 +846,16 @@ struct ReaderView: View {
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .tint(AnimeTheme.violet)
+                                if let rURL = session.rescueURL {
+                                    Button {
+                                        rescueTarget = rURL
+                                        showRescue = true
+                                    } label: {
+                                        Label("Open in App Browser", systemImage: "safari")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .tint(AnimeTheme.sakura)
+                                }
                             }
                             .padding()
                             .animeCard()
@@ -1062,5 +1096,73 @@ struct AddNovelLinkSheet: View {
             }
         }
         .presentationDetents([.medium])
+    }
+}
+
+// MARK: - Rescue Browser (open a blocked page in-app, verify it, hand it to the fetcher)
+
+final class RescueBox: ObservableObject {
+    weak var web: WKWebView?
+
+    @MainActor
+    func grab(onUse: @escaping (String, URL) -> Void) {
+        guard let web else { return }
+        let current = web.url ?? URL(fileURLWithPath: "/")
+        web.evaluateJavaScript("document.documentElement.outerHTML") { obj, _ in
+            let html = obj as? String ?? ""
+            Task { @MainActor in
+                await Fetcher.harvestCookies(from: .default())
+                onUse(html, current)
+            }
+        }
+    }
+}
+
+struct RescueWebView: UIViewRepresentable {
+    let url: URL
+    @ObservedObject var box: RescueBox
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        box.web = wv
+        wv.load(URLRequest(url: url))
+        return wv
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
+
+struct RescueBrowserSheet: View {
+    let url: URL
+    var onUse: (String, URL) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var box = RescueBox()
+    @State private var grabbing = false
+
+    var body: some View {
+        NavigationStack {
+            RescueWebView(url: url, box: box)
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle("Rescue Browser")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button {
+                            grabbing = true
+                            box.grab { html, pageURL in
+                                onUse(html, pageURL)
+                            }
+                        } label: {
+                            Text(grabbing ? "Saving..." : "Use This Page")
+                        }
+                        .disabled(grabbing)
+                    }
+                }
+        }
     }
 }
