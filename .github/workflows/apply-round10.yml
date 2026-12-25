@@ -1,0 +1,19 @@
+name: Apply round 10
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch
+        run: |
+          git apply round10.patch || { git diff --check; exit 1; }
+          git config user.name "Fo"
+          git config user.email "actions@wajo.ai"
+          git add NovelReader/Views.swift
+          git commit -m "Round 10: rescue sheet never blank (item sheet, progress + Safari fallback)"
+          git push
+          git rm -q round10.patch .github/apply-round10.yml
+          git commit -m "Clean up round 10 patch files" && git push

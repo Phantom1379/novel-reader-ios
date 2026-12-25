@@ -1,0 +1,178 @@
+diff --git a/NovelReader/Views.swift b/NovelReader/Views.swift
+index d594ca4..efb0e0a 100644
+--- a/NovelReader/Views.swift
++++ b/NovelReader/Views.swift
+@@ -1,5 +1,6 @@
+ import SwiftUI
+ import WebKit
++import UIKit
+ 
+ @MainActor
+ final class ReaderSession: ObservableObject {
+@@ -306,8 +307,7 @@ struct BrowseView: View {
+     @State private var loading = false
+     @State private var error: String?
+     @State private var draftKey = ""
+-    @State private var showRescue = false
+-    @State private var rescueTarget: URL?
++    @State private var rescueTarget: RescueTarget?
+ 
+     var body: some View {
+         NavigationStack {
+@@ -429,8 +429,7 @@ struct BrowseView: View {
+                 ToolbarItem(placement: .navigationBarTrailing) {
+                     if let sURL = siteURL {
+                         Button {
+-                            rescueTarget = sURL
+-                            showRescue = true
++                            rescueTarget = RescueTarget(url: sURL)
+                         } label: {
+                             Image(systemName: "safari")
+                         }
+@@ -448,8 +447,7 @@ struct BrowseView: View {
+                         Text(error).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                         if let sURL = siteURL {
+                             Button {
+-                                rescueTarget = sURL
+-                                showRescue = true
++                                rescueTarget = RescueTarget(url: sURL)
+                             } label: {
+                                 Label("Open Site in App Browser", systemImage: "safari")
+                             }
+@@ -460,11 +458,9 @@ struct BrowseView: View {
+                     .padding()
+                 }
+             }
+-            .sheet(isPresented: $showRescue) {
+-                if let rt = rescueTarget {
+-                    RescueBrowserSheet(url: rt) { _, _ in
+-                        page = 1; novels = []; load()
+-                    }
++            .sheet(item: $rescueTarget) { rt in
++                RescueBrowserSheet(url: rt.url) { _, _ in
++                    page = 1; novels = []; load()
+                 }
+             }
+         }
+@@ -669,8 +665,7 @@ struct ReaderView: View {
+     @State private var showGlossarySheet = false
+     @State private var termSrc = ""
+     @State private var termDst = ""
+-    @State private var showRescue = false
+-    @State private var rescueTarget: URL?
++    @State private var rescueTarget: RescueTarget?
+ 
+     private var progressFraction: Double {
+         let totalCh = max(1, session.detail?.chapters.count ?? 1)
+@@ -706,8 +701,7 @@ struct ReaderView: View {
+                     }
+                     Button {
+                         if let rURL = session.rescueURL {
+-                            rescueTarget = rURL
+-                            showRescue = true
++                            rescueTarget = RescueTarget(url: rURL)
+                         }
+                     } label: {
+                         Image(systemName: "safari")
+@@ -823,13 +817,11 @@ struct ReaderView: View {
+                 }
+                 .presentationDetents([.medium, .large])
+             }
+-            .sheet(isPresented: $showRescue) {
+-                if let rt = rescueTarget {
+-                    RescueBrowserSheet(url: rt) { html, pageURL in
+-                        let keys = Array(Set([rt.absoluteString, pageURL.absoluteString])).filter { !$0.isEmpty }
+-                        if !html.isEmpty { Fetcher.setOverrideHTML(html, for: keys) }
+-                        session.open(novel: novel, idx: session.chapterIdx, settings: settings, library: library)
+-                    }
++            .sheet(item: $rescueTarget) { rt in
++                RescueBrowserSheet(url: rt.url) { html, pageURL in
++                    let keys = Array(Set([rt.url.absoluteString, pageURL.absoluteString])).filter { !$0.isEmpty }
++                    if !html.isEmpty { Fetcher.setOverrideHTML(html, for: keys) }
++                    session.open(novel: novel, idx: session.chapterIdx, settings: settings, library: library)
+                 }
+             }
+             .onAppear {
+@@ -898,8 +890,7 @@ struct ReaderView: View {
+                                 .tint(AnimeTheme.violet)
+                                 if let rURL = session.rescueURL {
+                                     Button {
+-                                        rescueTarget = rURL
+-                                        showRescue = true
++                                        rescueTarget = RescueTarget(url: rURL)
+                                     } label: {
+                                         Label("Open in App Browser", systemImage: "safari")
+                                     }
+@@ -1151,8 +1142,27 @@ struct AddNovelLinkSheet: View {
+ 
+ // MARK: - Rescue Browser (open a blocked page in-app, verify it, hand it to the fetcher)
+ 
+-final class RescueBox: ObservableObject {
++struct RescueTarget: Identifiable {
++    let id = UUID()
++    let url: URL
++}
++
++final class RescueBox: NSObject, ObservableObject, WKNavigationDelegate {
+     weak var web: WKWebView?
++    @Published var loading = true
++    @Published var failed: String?
++
++    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
++        loading = false; failed = nil
++    }
++
++    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
++        loading = false; failed = error.localizedDescription
++    }
++
++    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
++        loading = false; failed = error.localizedDescription
++    }
+ 
+     @MainActor
+     func grab(onUse: @escaping (String, URL) -> Void) {
+@@ -1177,6 +1187,11 @@ struct RescueWebView: UIViewRepresentable {
+         cfg.websiteDataStore = .default()
+         let wv = WKWebView(frame: .zero, configuration: cfg)
+         box.web = wv
++        wv.customUserAgent = Fetcher.ua
++        wv.navigationDelegate = box
++        wv.isOpaque = true
++        wv.backgroundColor = UIColor.systemBackground
++        wv.allowsBackForwardNavigationGestures = true
+         wv.load(URLRequest(url: url))
+         return wv
+     }
+@@ -1195,12 +1210,31 @@ struct RescueBrowserSheet: View {
+         NavigationStack {
+             RescueWebView(url: url, box: box)
+                 .ignoresSafeArea(edges: .bottom)
++                .overlay {
++                    if box.loading && box.failed == nil {
++                        ProgressView("Loading page…").tint(AnimeTheme.sakura)
++                    } else if let failed = box.failed {
++                        VStack(spacing: 10) {
++                            Text("Couldn't load the page in the app browser.").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
++                            Text(failed).font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
++                        }
++                        .padding()
++                    }
++                }
+                 .navigationTitle("Rescue Browser")
+                 .navigationBarTitleDisplayMode(.inline)
+                 .toolbar {
+                     ToolbarItem(placement: .cancellationAction) {
+                         Button("Cancel") { dismiss() }
+                     }
++                    ToolbarItem(placement: .navigation) {
++                        Button {
++                            UIApplication.shared.open(url)
++                        } label: {
++                            Image(systemName: "arrow.up.forward.app")
++                        }
++                        .accessibilityLabel("Open in Safari")
++                    }
+                     ToolbarItem(placement: .confirmationAction) {
+                         Button {
+                             grabbing = true
