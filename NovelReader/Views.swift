@@ -1240,6 +1240,8 @@ struct RescueBrowserSheet: View {
                             grabbing = true
                             box.grab { html, pageURL in
                                 onUse(html, pageURL)
+                                grabbing = false
+                                dismiss()
                             }
                         } label: {
                             Text(grabbing ? "Saving..." : "Use This Page")
