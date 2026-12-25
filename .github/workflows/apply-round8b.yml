@@ -1,0 +1,23 @@
+name: Apply round 8b
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply patch and commit
+        run: |
+          git config user.name "Phantom1379"
+          git config user.email "sahib7979@outlook.com"
+          git apply -3 round8b.patch || git apply round8b.patch
+          rm -f round8b.patch
+          git rm -q .github/workflows/apply-round8b.yml
+          git add -A
+          git commit -m "Round 8b: manual rescue browser button in reader toolbar"
+          git push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
