@@ -471,7 +471,7 @@ struct BrowseView: View {
     }
 
     private var siteURL: URL? {
-        guard let src = Sites.byID(sourceID), let u = URL(string: src.base), u.scheme != nil, u.host != nil else { return nil }
+        guard let src = Sites.byID(sourceID), let u = URL(string: src.siteBase ?? ""), u.scheme != nil, u.host != nil else { return nil }
         return u
     }
 

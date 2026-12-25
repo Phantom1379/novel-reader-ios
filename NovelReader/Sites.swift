@@ -1007,3 +1007,23 @@ enum Sites {
         return list.reversed()
     }
 }
+// Round 9b: homepage URL for the open-site rescue browser (not all
+// sources have a fixed base, so it is keyed off the source id here).
+extension NovelSource {
+    var siteBase: String? {
+        switch id {
+        case "shuba88": return "https://www.88shuba.com"
+        case "uukan": return "https://uukanshu.cc"
+        case "kanunu": return "https://www.kanunu8.com"
+        case "sfacg": return "https://book.sfacg.com"
+        case "syosetu": return "https://yomou.syosetu.com"
+        case "kakuyomu": return "https://kakuyomu.jp"
+        case "booktoki": return "https://booktoki468.com"
+        case "kakaopage": return "https://page.kakao.com"
+        case "twkan": return "https://twkan.com"
+        case "myrics": return "https://www.myrics.com"
+        case "novelhubvn": return "https://novelhub.vn"
+        default: return nil
+        }
+    }
+}
